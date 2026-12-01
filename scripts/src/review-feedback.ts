@@ -932,7 +932,7 @@ function applyReply(paths: FeedbackPaths, options: Options, feedback: Feedback, 
   // An agent reply answers what its round claimed; comments added meanwhile stay queued.
   // Naming the round fences late replies from a round that was replaced or expired.
   const claimId = option(options, "claim");
-  if (claimId && author !== "agent") fail("--claim applies only to agent replies.");
+  if (claimId && author !== "agent") fail("--claim applies only to agent replies; set --author agent.");
   let respondsTo: string | undefined;
   if (author === "agent") {
     const state = readAgentState(paths.reviewId);
@@ -1012,10 +1012,12 @@ function replyThreadBatch(paths: FeedbackPaths, options: Options): void {
     commandOptionNames(reviewFeedbackApi, "thread reply-batch"),
   );
   const values = batchItems(options, "replies");
-  // A batch-level round applies to every agent reply that does not name its own.
+  // A batch-level round applies to every reply that does not name its own or
+  // explicitly come from the user, so a reply that omits its author is refused
+  // like a claimed reply without one, instead of being recorded as the user's.
   const claim = option(options, "claim");
   const items = claim
-    ? values.map((value) => isRecord(value) && value.author === "agent" && !("claim" in value) ? { ...value, claim } : value)
+    ? values.map((value) => isRecord(value) && value.author !== "user" && !("claim" in value) ? { ...value, claim } : value)
     : values;
   if (flag(options, "partial")) {
     console.log(JSON.stringify(partialFeedbackBatch(paths, items, "reply")));
