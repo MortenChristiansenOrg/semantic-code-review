@@ -912,6 +912,20 @@ function reopened(thread: Thread): Thread {
   return { ...rest, status: "open" };
 }
 
+/** The reply's author and round; only an agent reply names a round. */
+function replyAuthor(options: Options): { author: "user" | "agent"; claimId: string | undefined } {
+  const author = option(options, "author") || "user";
+  if (author !== "user" && author !== "agent") {
+    fail("--author must be user or agent.");
+  }
+  // An agent reply answers what its round claimed; comments added meanwhile stay queued.
+  // Naming the round fences late replies from a round that was replaced or expired.
+  const claimId = option(options, "claim");
+  if (claimId === "") fail("--claim must not be empty.");
+  if (claimId && author !== "agent") fail("--claim applies only to agent replies; set --author agent.");
+  return { author, claimId };
+}
+
 function applyReply(paths: FeedbackPaths, options: Options, feedback: Feedback, semantic: SemanticArtifact): { id: string; commentId: string; thread: Thread } {
   assertKnownOptions(
     options,
@@ -925,14 +939,7 @@ function applyReply(paths: FeedbackPaths, options: Options, feedback: Feedback, 
   if (thread.comments.some((comment) => comment.id === commentId)) {
     fail(`Comment ${commentId} already exists in thread ${id}.`);
   }
-  const author = option(options, "author") || "user";
-  if (author !== "user" && author !== "agent") {
-    fail("--author must be user or agent.");
-  }
-  // An agent reply answers what its round claimed; comments added meanwhile stay queued.
-  // Naming the round fences late replies from a round that was replaced or expired.
-  const claimId = option(options, "claim");
-  if (claimId && author !== "agent") fail("--claim applies only to agent replies; set --author agent.");
+  const { author, claimId } = replyAuthor(options);
   let respondsTo: string | undefined;
   if (author === "agent") {
     const state = readAgentState(paths.reviewId);
@@ -1016,6 +1023,7 @@ function replyThreadBatch(paths: FeedbackPaths, options: Options): void {
   // explicitly come from the user, so a reply that omits its author is refused
   // like a claimed reply without one, instead of being recorded as the user's.
   const claim = option(options, "claim");
+  if (claim === "") fail("--claim must not be empty.");
   const items = claim
     ? values.map((value) => isRecord(value) && value.author !== "user" && !("claim" in value) ? { ...value, claim } : value)
     : values;
@@ -1060,7 +1068,8 @@ function partialFeedbackBatch(paths: FeedbackPaths, values: unknown[], mode: "ad
         const commentId = option(options, "comment-id", { required: true });
         const existing = before.comments.find((comment) => comment.id === commentId);
         if (existing) {
-          const author = mode === "add" ? "user" : option(options, "author") || "user";
+          // A retry is checked like a new reply, so a claimed one must still come from the agent.
+          const author = mode === "add" ? "user" : replyAuthor(options).author;
           const body = option(options, "body") || "";
           const attachments = commentAttachments(paths, options);
           const target = mode === "add" ? buildTarget(options, semantic, paths.root) : undefined;

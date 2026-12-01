@@ -354,8 +354,15 @@ test("a batch round refuses a reply that omits its author instead of recording i
   const partial = JSON.parse(repository.feedback("thread", "reply-batch", "--partial", "--replies", replies("unsigned-partial"), "--claim", round.claim));
   assert.deepEqual(partial.accepted, []);
   assert.match(partial.rejected[0].error, /--claim applies only to agent replies/);
+  repository.expectFeedbackFailure("--claim must not be empty", "thread", "reply-batch", "--replies",
+    JSON.stringify([{ id: "unsigned", "comment-id": "unsigned-empty", claim: "", body: "Done." }]), "--claim", round.claim);
+  // A retry of a reply recorded as the user's is refused like a new one.
+  repository.feedback("thread", "reply", "--id", "unsigned", "--comment-id", "unsigned-retry", "--body", "Done.");
+  const retry = JSON.parse(repository.feedback("thread", "reply-batch", "--partial", "--replies", replies("unsigned-retry"), "--claim", round.claim));
+  assert.deepEqual(retry.accepted, []);
+  assert.match(retry.rejected[0].error, /--claim applies only to agent replies/);
   const comments = repository.readAbsoluteJson(repository.feedbackPath("threads", "unsigned.json")).comments;
-  assert.deepEqual(comments.map((comment) => comment.id), ["unsigned-note"]);
+  assert.deepEqual(comments.map((comment) => comment.id), ["unsigned-note", "unsigned-retry"]);
 });
 
 test("a round waiting for the reviewer keeps its work, lease, and answers through Stop", async (t) => {
