@@ -111,7 +111,7 @@ export interface ReplyFeedbackThreadsOptions {
      * In `--input` JSON, give the array itself: `{"replies": [{...}]}`. Only `--replies` on the command line takes it as JSON text.
      */
     replies: readonly object[] | string;
-    /** Round for every agent reply that does not name its own `claim`. */
+    /** Round for every reply that does not name its own `claim`, except replies with `author: "user"`; a reply that omits `author` is refused. */
     claim?: string;
 }
 /**
