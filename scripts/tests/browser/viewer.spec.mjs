@@ -833,6 +833,48 @@ test('leaving a note editor lists its text as unfinished, and Cancel discards on
   expect(errors).toEqual([]);
 });
 
+test('Cancel after leaving puts back a legacy personal note and removes a reply the editor kept', async ({ page }) => {
+  const data = fixture();
+  data.feedback = [thread('talk')];
+  const errors = await mount(page, data, { openThreads: { first: true }, comments: [{ kind: 'file', id: fileId, nodeId: 'first-one', body: 'Legacy note', createdAt: 1 }] });
+  await openFile(page);
+  await page.locator('.file-notes [data-action="edit-note"]').click();
+  await page.locator('.nc-opt').filter({ hasText: 'Feedback' }).click();
+  await page.locator('.file-notes textarea[name="nc-body"]').fill('Now feedback');
+  await page.locator('.hero-sum').click();
+  await expect(page.locator('.tb-btn[data-action="toggle-notes"]')).toBeVisible();
+  await expect.poll(async () => (await storedOnServer(page, 'http://localhost/api/review-state?review=browser-review')).comments[0].unfinished).toBe(true);
+  await page.locator('.file-notes [data-action="compose-cancel"]').click();
+  await expect(page.locator('.file-notes .tnote')).toContainText('Legacy note');
+  await expect(page.locator('.file-notes .tnote')).toHaveClass(/mode-personal/);
+  await expect(page.locator('.file-notes .tnote.is-unfinished')).toHaveCount(0);
+  await page.locator('.stage [data-action="thread-reply"]').click();
+  await page.locator('.stage textarea[name="reply-body"]').fill('Second thoughts');
+  await page.locator('.hero-sum').click();
+  await expect.poll(async () => (await storedOnServer(page, 'http://localhost/api/review-state?review=browser-review')).replyDrafts?.length).toBe(1);
+  await page.locator('.stage [data-action="reply-cancel"]').click();
+  await expect(page.locator('.stage textarea[name="reply-body"]')).toHaveCount(0);
+  await expect(page.locator('.stage .tmsg-draft')).toHaveCount(0);
+  await showNotes(page);
+  await expect(page.locator('.notes-export')).toBeDisabled();
+  expect(errors).toEqual([]);
+});
+
+test('a line note kept when its editor is left keeps the file snapshot it was written against', async ({ page }) => {
+  const data = fixture(); await mount(page, data); await openFile(page);
+  await page.locator('.cinema-diff .lact').first().click();
+  await page.locator('.nc-opt').filter({ hasText: 'Feedback' }).click();
+  await page.locator('textarea[name="nc-body"]').fill('Check this line');
+  await saveAction(page, () => page.locator('.hero-sum').click(), (state) => state.comments?.[0]?.unfinished && state.comments[0].snapshot?.fileRevision === 'rev');
+  data.stages[0].baseRevision = 'c'.repeat(40); data.stages[0].headRevision = 'd'.repeat(40);
+  await publish(page, data, 'restacked');
+  await page.locator('.cinema-diff textarea[name="nc-body"]').press('Control+Enter');
+  await showNotes(page);
+  const request = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/feedback/export');
+  await page.getByRole('button', { name: /Prepare feedback/ }).click();
+  expect((await request).postDataJSON().notes[0].snapshot.fileRevision).toBe('rev');
+});
+
 test('renamed file comments render under their original node and line anchors fall back to file level', async ({ page }) => {
   const data = fixture();
   data.stages[0].files[0].path = 'renamed.js';

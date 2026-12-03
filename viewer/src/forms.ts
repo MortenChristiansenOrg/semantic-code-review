@@ -12,36 +12,38 @@ import type { Note } from "./types";
 
 // Keep unsent editor text in state for persistence and live updates.
 
-let pointerDown = false;
-let renderAfterPointer = false;
-// Rendering while a button is pressed could move it before the press ends, and
-// the click would be lost, so a render the pointer would interrupt waits for it.
-function renderWhenReleased(): void {
-  if (!pointerDown) { render(); return; }
-  renderAfterPointer = true;
+/** Where the pointer is pressed, or null while it is not. */
+let pressed: Element | null = null;
+/** An editor left while the pointer was pressed, kept once the press ends. */
+let leftWhilePressed: Element | null = null;
+// Keeps the text of an editor the reviewer left as an unfinished draft.
+function keepLeftEditor(form: Element): void {
+  if (form.isConnected && form.contains(document.activeElement)) return;
+  if (keepEditorText()) { persist(); render(); }
 }
 function releasePointer(): void {
-  pointerDown = false;
-  if (!renderAfterPointer) return;
-  renderAfterPointer = false;
-  // After the click the press makes, which may render on its own.
-  setTimeout(render);
+  pressed = null;
+  const form = leftWhilePressed;
+  leftWhilePressed = null;
+  // Keeping the draft moves the editor, so it waits until the click the press
+  // makes has landed where it was aimed; that click may keep the draft itself.
+  if (form) setTimeout(() => keepLeftEditor(form));
 }
 
 /** Keeps editor text in state and saves submitted notes, replies and answers. */
 export function installForms(): void {
-  document.addEventListener("pointerdown", () => { pointerDown = true; }, true);
+  document.addEventListener("pointerdown", (e) => { pressed = e.target instanceof Element ? e.target : null; }, true);
   document.addEventListener("pointerup", releasePointer, true);
   document.addEventListener("pointercancel", releasePointer, true);
   // Leaving a note or reply editor keeps its text as an unfinished draft in the notes.
   document.addEventListener("focusout", (e) => {
     const form = e.target instanceof Element ? e.target.closest("form[data-note-form], form[data-reply-form]") : null;
     if (!form || (e.relatedTarget instanceof Node && form.contains(e.relatedTarget))) return;
+    // A button pressed in the form may not take focus (Safari), but it is still in the editor.
+    if (pressed && form.contains(pressed)) return;
+    if (pressed) { leftWhilePressed = form; return; }
     // Switching to another window or tab leaves focus in the form, so wait to see where it went.
-    setTimeout(() => {
-      if (form.isConnected && form.contains(document.activeElement)) return;
-      if (keepEditorText()) { persist(); renderWhenReleased(); }
-    });
+    setTimeout(() => keepLeftEditor(form));
   });
   document.addEventListener("input", (e) => {
     const t = e.target;

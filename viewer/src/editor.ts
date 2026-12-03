@@ -77,10 +77,14 @@ const hasContent = (body: string, attachments: readonly Attachment[] | undefined
 function keepComposer(): boolean {
   if (!compose) return false;
   const mode: NoteMode = data.remote ? "personal" : compose.mode;
-  const attachments = compose.attachments || [];
+  const attachments = compose.attachments ||= [];
   if (compose.editIndex == null) {
     if (!hasContent(compose.body, attachments)) return false;
-    state.comments.push({ ...composedNote(compose, compose.body, mode), unfinished: true });
+    // The note keeps its snapshot by identity, so it is changed rather than copied.
+    const note = composedNote(compose, compose.body, mode);
+    // An upload still running adds its file to the array it started with.
+    note.attachments = attachments; note.unfinished = true;
+    state.comments.push(note);
     compose.editIndex = state.comments.length - 1;
     compose.restore = { created: true };
     return true;
@@ -88,9 +92,9 @@ function keepComposer(): boolean {
   const note = noteAt(compose.editIndex);
   if (!note || note.exported || sendingDrafts.has(note)) return false;
   if ((note.body ?? "") === compose.body && (note.mode || "personal") === mode && attachmentIds(note.attachments) === attachmentIds(attachments)) return false;
-  compose.restore ??= { body: note.body ?? "", ...(note.mode ? { mode: note.mode } : {}), attachments: structuredClone(note.attachments || []),
+  compose.restore ??= { body: note.body ?? "", mode: note.mode || "personal", attachments: structuredClone(note.attachments || []),
     ...(note.unfinished ? { unfinished: true } : {}) };
-  note.body = compose.body; note.mode = mode; note.attachments = structuredClone(attachments); note.unfinished = true;
+  note.body = compose.body; note.mode = mode; note.attachments = attachments; note.unfinished = true;
   return true;
 }
 
@@ -101,7 +105,7 @@ function keepReply(): boolean {
   if (replyEditId == null) {
     if (!hasContent(replyDraft, replyAttachments)) return false;
     replyEditId = newReplyId();
-    state.replyDrafts.push({ id: replyEditId, threadId: replyTo, body: replyDraft, attachments: structuredClone(replyAttachments), createdAt: Date.now(), unfinished: true });
+    state.replyDrafts.push({ id: replyEditId, threadId: replyTo, body: replyDraft, attachments: replyAttachments, createdAt: Date.now(), unfinished: true });
     replyRestore = { created: true };
     return true;
   }
@@ -109,13 +113,14 @@ function keepReply(): boolean {
   if (!draft || sendingDrafts.has(draft.id)) return false;
   if (draft.body === replyDraft && attachmentIds(draft.attachments) === attachmentIds(replyAttachments)) return false;
   replyRestore ??= { body: draft.body, attachments: structuredClone(draft.attachments || []), ...(draft.unfinished ? { unfinished: true } : {}) };
-  draft.body = replyDraft; draft.attachments = structuredClone(replyAttachments); draft.unfinished = true;
+  draft.body = replyDraft; draft.attachments = replyAttachments; draft.unfinished = true;
   return true;
 }
 
 /** Keeps the text of the open editors in saved drafts, marked unfinished, so
- * leaving an editor or opening another never loses it. Returns whether a
- * draft changed; the caller saves the state. */
+ * leaving an editor or opening another never loses it. A kept draft shares the
+ * editor's attachments while the editor stays open. Returns whether a draft
+ * changed; the caller saves the state. */
 export function keepEditorText(): boolean {
   const kept = keepComposer();
   return keepReply() || kept;
@@ -129,8 +134,7 @@ export function cancelCompose(): void {
   compose = null;
   if (!restore || index == null || !note || note.exported || sendingDrafts.has(note)) return;
   if (restore.created) { state.comments.splice(index, 1); return; }
-  note.body = restore.body; note.attachments = structuredClone(restore.attachments);
-  if (restore.mode) note.mode = restore.mode;
+  note.body = restore.body; note.attachments = structuredClone(restore.attachments); note.mode = restore.mode || "personal";
   if (restore.unfinished) note.unfinished = true; else delete note.unfinished;
 }
 
