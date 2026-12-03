@@ -35,12 +35,15 @@ export function installForms(): void {
   document.addEventListener("pointerdown", (e) => { pressed = e.target instanceof Element ? e.target : null; }, true);
   document.addEventListener("pointerup", releasePointer, true);
   document.addEventListener("pointercancel", releasePointer, true);
+  // A release outside the window may never arrive.
+  document.addEventListener("pointermove", (e) => { if (pressed && !e.buttons) releasePointer(); }, true);
+  window.addEventListener("blur", () => { if (pressed) releasePointer(); });
   // Leaving a note or reply editor keeps its text as an unfinished draft in the notes.
   document.addEventListener("focusout", (e) => {
     const form = e.target instanceof Element ? e.target.closest("form[data-note-form], form[data-reply-form]") : null;
     if (!form || (e.relatedTarget instanceof Node && form.contains(e.relatedTarget))) return;
-    // A button pressed in the form may not take focus (Safari), but it is still in the editor.
-    if (pressed && form.contains(pressed)) return;
+    // A button pressed in the form may not take focus (Safari), and the press's
+    // own click may close the editor, so a press is waited out wherever it is.
     if (pressed) { leftWhilePressed = form; return; }
     // Switching to another window or tab leaves focus in the form, so wait to see where it went.
     setTimeout(() => keepLeftEditor(form));

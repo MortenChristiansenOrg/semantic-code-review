@@ -875,6 +875,27 @@ test('a line note kept when its editor is left keeps the file snapshot it was wr
   expect((await request).postDataJSON().notes[0].snapshot.fileRevision).toBe('rev');
 });
 
+test('a file still uploading when another editor opens lands on the unfinished draft', async ({ page }) => {
+  const errors = await mount(page);
+  await openFile(page);
+  await page.locator('.file-notes .thread-add').click();
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/attachments?*', async (route) => { await pending; await route.fallback(); });
+  const uploadStarted = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/attachments');
+  await page.getByLabel('Attach files', { exact: true }).setInputFiles({ name: 'later.txt', mimeType: 'text/plain', buffer: Buffer.from('Later') });
+  await uploadStarted;
+  await page.locator('.stage [data-action="comment"][data-kind="stage"][data-id="first"]').first().click();
+  await expect(page.locator('.file-notes .tnote.is-unfinished')).toHaveCount(1);
+  release();
+  await expect(page.locator('.file-notes .tnote.is-unfinished')).toContainText('later.txt');
+  await page.keyboard.press('Escape');
+  await reload(page);
+  await openFile(page);
+  await expect(page.locator('.file-notes .tnote.is-unfinished')).toContainText('later.txt');
+  expect(errors).toEqual([]);
+});
+
 test('renamed file comments render under their original node and line anchors fall back to file level', async ({ page }) => {
   const data = fixture();
   data.stages[0].files[0].path = 'renamed.js';

@@ -6,7 +6,7 @@ import { acceptanceStatus, approvalOps, approvalState, approved, approvedCount, 
 import { data } from "./context";
 import { specificationIsOpen } from "./details";
 import { diffPanelModel } from "./diff-model";
-import { compose } from "./editor";
+import { compose, isNewComposer } from "./editor";
 import { exportState } from "./feedback-actions";
 import { fileOccurrenceCounts } from "./file-search-dialog";
 import { INSIGHT, evidenceKindLabel, INSIGHT_ORDER, INSIGHT_REVIEW, fileCodeInsights, hostsEvidenceThread, insightReviewState, insightSort, validationTypeLabel, vstatus } from "./insights";
@@ -126,7 +126,7 @@ export function fileRowModel(stage: ViewerStage, node: ChangeNode, file: ViewerF
 }
 // File notes can be hidden independently of the open diff.
 export function fileNotesModel(id: string): ThreadListView {
-  const composingNew = compose && compose.id === id && matchesNodeContext(compose, elementNodeId("file", id)) && compose.editIndex == null;
+  const composingNew = compose && compose.id === id && matchesNodeContext(compose, elementNodeId("file", id)) && isNewComposer(compose);
   const listKey = threadListKey("file", elementNodeId("file", id), id);
   const latest = artifactThreadsForElement("file", id);
   const threads = state.openThreads[id] === false ? [] : heldThreads(listKey, latest);

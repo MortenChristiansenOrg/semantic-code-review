@@ -2,6 +2,7 @@
 // revisions each draft was written against.
 import type { Attachment, ComposeDraft, DraftNote, DraftRestore, DraftSnapshot, NoteKind, NoteMode } from "../../scripts/src/shared/viewer-protocol";
 import { autoSendFeedback, sendingDrafts } from "./agent";
+import { uploadStatus } from "./attachments";
 import { app, data } from "./context";
 import { activeFileNodeId, artifactThreadById, fileBaseRevision, fileById, fileOf, parseInsightKey, parseLineId, stageOf } from "./lookups";
 import { setPendingHighlight } from "./navigation";
@@ -71,7 +72,11 @@ export function composedNote(draft: ComposeDraft, body: string, mode: NoteMode):
 }
 
 const attachmentIds = (attachments: readonly Attachment[] | undefined): string => (attachments || []).map((file) => file.id).join("\n");
-const hasContent = (body: string, attachments: readonly Attachment[] | undefined): boolean => Boolean(body.trim() || attachments?.length);
+/** An upload into these attachments is still running; it adds its file to this array. */
+const uploading = (attachments: Attachment[] | undefined): boolean => Boolean(attachments && uploadStatus.get(attachments)?.busy);
+const hasContent = (body: string, attachments: Attachment[] | undefined): boolean => Boolean(body.trim() || attachments?.length || uploading(attachments));
+/** True while the composer writes a new note, also once it kept its text in one. */
+export const isNewComposer = (draft: ComposeDraft): boolean => draft.editIndex == null || draft.restore?.created === true;
 
 // Keeps the composer's text in its note, adding an unfinished one for a new note.
 function keepComposer(): boolean {
@@ -91,7 +96,8 @@ function keepComposer(): boolean {
   }
   const note = noteAt(compose.editIndex);
   if (!note || note.exported || sendingDrafts.has(note)) return false;
-  if ((note.body ?? "") === compose.body && (note.mode || "personal") === mode && attachmentIds(note.attachments) === attachmentIds(attachments)) return false;
+  if ((note.body ?? "") === compose.body && (note.mode || "personal") === mode && attachmentIds(note.attachments) === attachmentIds(attachments) &&
+    !uploading(attachments)) return false;
   compose.restore ??= { body: note.body ?? "", mode: note.mode || "personal", attachments: structuredClone(note.attachments || []),
     ...(note.unfinished ? { unfinished: true } : {}) };
   note.body = compose.body; note.mode = mode; note.attachments = attachments; note.unfinished = true;
@@ -111,7 +117,7 @@ function keepReply(): boolean {
   }
   const draft = state.replyDrafts.find((r) => r.id === replyEditId);
   if (!draft || sendingDrafts.has(draft.id)) return false;
-  if (draft.body === replyDraft && attachmentIds(draft.attachments) === attachmentIds(replyAttachments)) return false;
+  if (draft.body === replyDraft && attachmentIds(draft.attachments) === attachmentIds(replyAttachments) && !uploading(replyAttachments)) return false;
   replyRestore ??= { body: draft.body, attachments: structuredClone(draft.attachments || []), ...(draft.unfinished ? { unfinished: true } : {}) };
   draft.body = replyDraft; draft.attachments = replyAttachments; draft.unfinished = true;
   return true;
@@ -236,7 +242,8 @@ export function openNoteEdit(index: number): void {
     editIndex: index,
     mode: c.mode || "personal",
     body: c.body ?? "",
-    attachments: structuredClone(c.attachments || []),
+    // A running upload adds its file to the note's own array, so the editor shares it.
+    attachments: uploading(c.attachments) && c.attachments ? c.attachments : structuredClone(c.attachments || []),
     dirty: false,
   };
   if (c.kind === "line") state.openLineThreads[c.id] = true;

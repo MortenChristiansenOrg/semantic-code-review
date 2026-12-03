@@ -1,7 +1,7 @@
 // The actions of the page's controls, dispatched by their data-action.
 import { agent, answerAgent, copyAgentCommand, minimizedAgentQuestions, sendingDrafts, stopAgent } from "./agent";
 import { approveGroup, changeApproval } from "./approval-state";
-import { editorAttachments } from "./attachments";
+import { editorAttachments, uploadStatus } from "./attachments";
 import { app } from "./context";
 import { openCodeInsight, openEvidence } from "./dialogs";
 import { approvalBaseIncluded, approvalComparisons, comparisonKey, ensureFileDiff, loadApprovalComparison, markdownPreviews, markdownUrl, sinceApprovalEnabled } from "./diffs";
@@ -238,20 +238,23 @@ export function installActions(): void {
       const kind = btn.dataset.kind;
       if (isFeedbackTargetKind(kind) && btn.dataset.id !== undefined) jumpToElement(kind, btn.dataset.id, btn.dataset.stage, btn.dataset.nodeId);
     } else if (a === "thread-reply") {
-      keepEditorText();
+      const kept = keepEditorText();
       setCompose(null);
       setReply(btn.dataset.id ?? null);
       const op = replyTo === null ? undefined : threadOps[replyTo];
       if (op) op.error = "";
-      persist(); render(); focusComposer();
+      if (kept) persist();
+      render(); focusComposer();
     } else if (a === "reply-edit") {
       if (btn.dataset.replyId === undefined || sendingDrafts.has(btn.dataset.replyId)) return;
       const draft = pendingReplies().find((r) => r.id === btn.dataset.replyId);
       if (!draft) return;
-      keepEditorText();
+      const kept = keepEditorText();
       setCompose(null);
-      setReply(btn.dataset.id ?? null, draft.body, structuredClone(draft.attachments || []), draft.id);
-      persist(); render(); focusComposer();
+      // A running upload adds its file to the draft's own array, so the editor shares it.
+      setReply(btn.dataset.id ?? null, draft.body, uploadStatus.get(draft.attachments)?.busy ? draft.attachments : structuredClone(draft.attachments || []), draft.id);
+      if (kept) persist();
+      render(); focusComposer();
     } else if (a === "reply-del") {
       if (btn.dataset.replyId === undefined || sendingDrafts.has(btn.dataset.replyId)) return;
       state.replyDrafts = pendingReplies().filter((r) => r.id !== btn.dataset.replyId);
