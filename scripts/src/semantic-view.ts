@@ -52,7 +52,7 @@ import { storeAttachment, resolveAttachment, imageMediaType, MAX_ATTACHMENT_BYTE
 export { evidenceRange } from "./shared/evidence.js";
 export { captureApprovalSnapshot, captureApprovalSnapshots, compareApprovalSnapshot } from "./shared/approval-snapshots.js";
 import { evidenceMediaTypeMatches, evidenceRange, resolveEvidenceFile, sha256Hex } from "./shared/evidence.js";
-import { captureApprovalSnapshots, compareApprovalSnapshot, type FileEndpoint } from "./shared/approval-snapshots.js";
+import { captureApprovalSnapshots, compareApprovalSnapshot, type FileEndpoint, type KnownEntries } from "./shared/approval-snapshots.js";
 
 export { startRemoteReview, refreshRemoteReview } from "./shared/remote-review.js";
 import { prepareRemoteReview, refreshRemoteReview } from "./shared/remote-review.js";
@@ -1422,6 +1422,22 @@ export function createViewerDataSource(
       return { mediaType, content: bytes.toString("base64") };
     },
     implementationData,
+    /** A changed file's tree entries at its comparison's head and base, as the
+     * stage's diff gave them; undefined unless that diff is at hand, the head
+     * has the file, and the diff paired the file as the stage records it. */
+    knownEntries(endpoint: FileEndpoint): KnownEntries | undefined {
+      const record = [...stageCache.values()].reverse().find((candidate) => candidate.stage.id === endpoint.stageId &&
+        candidate.stage.change.baseRevision === endpoint.baseRevision && candidate.stage.change.headRevision === endpoint.headRevision);
+      const stats = record?.stats.get(endpoint.path);
+      if (!stats || stats.previousPath !== endpoint.previousPath) return undefined;
+      const { oldMode, newMode, oldBlob, newBlob } = stats;
+      const mode = /^[0-7]{6}$/, object = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/;
+      if (!oldMode || !newMode || !oldBlob || !newBlob || ![oldMode, newMode].every((value) => mode.test(value)) || ![oldBlob, newBlob].every((value) => object.test(value))) return undefined;
+      // A file the head lacks may be a directory there, which only its tree says.
+      if (newMode === "000000") return undefined;
+      const entry = (entryMode: string, id: string) => `${entryMode} ${entryMode === "160000" ? "commit" : entryMode === "040000" ? "tree" : "blob"} ${id}`;
+      return { head: entry(newMode, newBlob), base: oldMode === "000000" ? "" : entry(oldMode, oldBlob) };
+    },
     /** The data as a script that sets `window.SEMANTIC_IMPLEMENTATION`; tests read it. */
     implementationDataScript() {
       const data = implementationData();
@@ -2445,7 +2461,8 @@ function serveViewer({
         sendJson<Wire.ApiFailure>(response, 409, { ok: false, error: "This request belongs to another review." }); return;
       }
       // Fetching updates checks only the review's identity, as it makes the projection again.
-      try { if (!pathname.startsWith("/api/reviews") && pathname !== "/api/review-state" && pathname !== "/api/remote/refresh") await jobs.call("checkReview"); }
+      // Approving checks the review after its body, together with the job.
+      try { if (!pathname.startsWith("/api/reviews") && !["/api/review-state", "/api/remote/refresh", "/api/approval-snapshots"].includes(pathname)) await jobs.call("checkReview"); }
       catch (error) { await refuse(error); return; }
     }
 
@@ -2541,6 +2558,8 @@ function serveViewer({
       try {
         if (!isTrustedRequest(request, port)) throw new Error("Approval snapshots require a same-origin request.");
         const fields = await readRequestFields(request);
+        // The check and the job read the review's refs once, after the body.
+        try { await jobs.call("checkReview"); } catch (error) { await refuse(error); return; }
         sendJson<Wire.ApprovalSnapshotsResponse>(response, 200, { ok: true, results: await jobs.call("captureApprovals", implementationId, fields) });
       } catch (error) { failure(409, error, { reviewUnavailable: reviewSessionUnavailable(context) }); }
       return;
@@ -3019,7 +3038,7 @@ function viewerJobs(root: string, context: ReviewContext, source: ViewerDataSour
         catch (error) { return { error: errorMessage(error) }; }
       });
       const resolved = endpoints.filter((endpoint): endpoint is FileEndpoint => !("error" in endpoint));
-      const captured = captureApprovalSnapshots(context, resolved);
+      const captured = captureApprovalSnapshots(context, resolved, resolved.map((endpoint) => source.knownEntries(endpoint)));
       let next = 0;
       return endpoints.map((endpoint) => "error" in endpoint ? endpoint : captured[next++]);
     },

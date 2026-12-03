@@ -58,7 +58,9 @@ export function assertReviewContext(context: ReviewContext, artifactCheck: Artif
 
 /** Internal command runner; executable/args are selected by server handlers,
  * never by a general-purpose shell endpoint. Future viewer CLI actions use this. */
-type ReviewCommandOptions = { input?: string | Buffer; workingWorktree?: string; environment?: NodeJS.ProcessEnv };
+type ReviewCommandOptions = { input?: string | Buffer; workingWorktree?: string; environment?: NodeJS.ProcessEnv;
+  /** Output bytes beyond which the command is stopped and fails. */
+  maxBuffer?: number };
 export function runReviewCommand(context: ReviewContext, executable: string, args: string[], options: ReviewCommandOptions & { encoding: null }): Buffer;
 export function runReviewCommand(context: ReviewContext, executable: string, args: string[], options?: ReviewCommandOptions & { encoding?: BufferEncoding }): string;
 export function runReviewCommand(context: ReviewContext, executable: string, args: string[], options: ReviewCommandOptions & { encoding?: BufferEncoding | null } = {}): string | Buffer {
@@ -69,7 +71,7 @@ export function runReviewCommand(context: ReviewContext, executable: string, arg
     const common = (root: string) => fs.realpathSync(path.resolve(root, execFileSync("git", ["rev-parse", "--git-common-dir"], { cwd: root, env, encoding: "utf8", windowsHide: true }).trim()));
     if (common(cwd) !== common(context.repositoryRoot)) throw new Error("The command's working worktree belongs to another repository.");
   }
-  return execFileSync(executable, args, { cwd, env: { ...env, ...options.environment }, input: options.input, encoding: options.encoding === null ? null : options.encoding || "utf8", windowsHide: true, maxBuffer: SUBPROCESS_MAX_BUFFER });
+  return execFileSync(executable, args, { cwd, env: { ...env, ...options.environment }, input: options.input, encoding: options.encoding === null ? null : options.encoding || "utf8", windowsHide: true, maxBuffer: options.maxBuffer ?? SUBPROCESS_MAX_BUFFER });
 }
 
 /** Asynchronous counterpart for launching another registered review service. */

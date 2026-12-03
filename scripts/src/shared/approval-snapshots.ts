@@ -4,11 +4,11 @@ import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { assertReviewContext, runReviewCommand, type ReviewContext } from "./review-context.js";
-import { atomicJson, readReview, reviewDirectory, withReviewLock } from "./review-store.js";
+import { readReview, reviewDirectory, withReviewLock } from "./review-store.js";
 import { parseJson } from "./json.js";
 import { porcelainDiff } from "./diff-settings.js";
 import { readBlobs } from "./artifact-store.js";
-import { capturedOutput, errorMessage, exitStatus, isRecord, isStringArray, stringField, type JsonRecord } from "./narrow.js";
+import { capturedOutput, errorCode, errorMessage, exitStatus, isRecord, isStringArray, stringField, type JsonRecord } from "./narrow.js";
 import type { ApiSuccess, ApprovalComparisonResponse, ApprovalFileEndpoint, ApprovalSnapshot, ApprovalSnapshotResult, DiffLine, DiffMode } from "./viewer-protocol.js";
 
 /** The current file endpoint, as the server resolves it. */
@@ -44,8 +44,10 @@ export function approvalSnapshotPath(reviewId: string, snapshotId: string) {
   if (!/^[a-f0-9]{32}$/.test(snapshotId)) throw new Error("Invalid approval snapshot identity.");
   return path.join(reviewDirectory(reviewId), "snapshots", snapshotId + ".json");
 }
-function git(context: ReviewContext, args: string[], input?: Buffer): Buffer {
-  return runReviewCommand(context, "git", ["--literal-pathspecs", ...args], { encoding: null, input });
+/** Runs Git on the objects themselves, as the viewer's diffs and the stage diff
+ * whose tree entries a capture may use read them, whatever replacement refs say. */
+function git(context: ReviewContext, args: string[], input?: Buffer, maxBuffer?: number): Buffer {
+  return runReviewCommand(context, "git", ["--no-replace-objects", "--literal-pathspecs", ...args], { encoding: null, input, maxBuffer });
 }
 /** Characters of paths per `ls-tree` run, which keeps its command line well
  * within the shortest platform limit (Windows: 32,767). */
@@ -93,12 +95,29 @@ function entriesAt<T>(context: ReviewContext, items: readonly T[], revisionOf: (
     return entries instanceof Error ? entries : entries?.get(pathOf(item));
   });
 }
+/** A file's tree entries at the head and base revisions of its comparison, where
+ * the stage's diff already gave them: the head entry ("<mode> <type> <object>")
+ * of a file the head has, and the base identity (see `baseIdentities`). */
+export interface KnownEntries { head: string; base: string }
+/** Each item's tree entry: the known one where there is one, else read with `entriesAt`. */
+function entriesOrKnown<T>(context: ReviewContext, items: readonly T[], known: readonly (string | undefined)[], revisionOf: (item: T) => string, pathOf: (item: T) => string): (string | undefined | Error)[] {
+  const unknown = items.flatMap((_, index) => known[index] === undefined ? [index] : []);
+  const read = entriesAt(context, unknown.map((index) => items[index]), revisionOf, pathOf);
+  const entries: (string | undefined | Error)[] = [...known];
+  unknown.forEach((index, position) => { entries[index] = read[position]; });
+  return entries;
+}
+/** Each endpoint's tree entry at its head. */
+const headEntries = (context: ReviewContext, endpoints: readonly RecordedEndpoint[], known: readonly (KnownEntries | undefined)[] = []) =>
+  entriesOrKnown(context, endpoints, endpoints.map((_, index) => known[index]?.head), (endpoint) => endpoint.headRevision, (endpoint) => endpoint.path);
+/** The blob objects of tree entries. */
+const entryBlobs = (entries: readonly (string | undefined | Error)[]) =>
+  [...new Set(entries.flatMap((entry) => typeof entry === "string" && entry.split(" ")[1] === "blob" ? [entry.split(" ")[2]] : []))];
 /** A file at its head revision: its tree entry, if it has one, and its blob's size. */
 interface HeadFile { entry: string | undefined; size?: number }
 /** Each endpoint's file at its head, read with a few Git runs for all of them. */
-function headFiles(context: ReviewContext, endpoints: readonly RecordedEndpoint[]): (HeadFile | Error)[] {
-  const entries = entriesAt(context, endpoints, (endpoint) => endpoint.headRevision, (endpoint) => endpoint.path);
-  const blobs = [...new Set(entries.flatMap((entry) => typeof entry === "string" && entry.split(" ")[1] === "blob" ? [entry.split(" ")[2]] : []))];
+function headFiles(context: ReviewContext, endpoints: readonly RecordedEndpoint[], entries = headEntries(context, endpoints)): (HeadFile | Error)[] {
+  const blobs = entryBlobs(entries);
   const sizes = new Map<string, number>();
   const check = (ids: string[]) => {
     const lines = git(context, ["cat-file", "--batch-check"], Buffer.from(ids.map((id) => id + "\n").join(""), "utf8")).toString("utf8").split("\n");
@@ -166,9 +185,10 @@ function readContent(context: ReviewContext, endpoint: RecordedEndpoint): Conten
  * there. A directory of that name is not the file. */
 const fileIdentity = (record: string) => record.split(" ")[1] === "tree" ? "" : record;
 /** The tree entry each endpoint's file had at its base, empty when the base lacks it. */
-function baseIdentities(context: ReviewContext, endpoints: readonly RecordedEndpoint[]): (string | Error)[] {
-  return entriesAt(context, endpoints, (endpoint) => endpoint.baseRevision, (endpoint) => endpoint.previousPath || endpoint.path)
-    .map((entry) => entry === undefined ? "" : entry instanceof Error ? entry : fileIdentity(entry));
+function baseIdentities(context: ReviewContext, endpoints: readonly RecordedEndpoint[], known: readonly (KnownEntries | undefined)[] = []): (string | Error)[] {
+  const identities = entriesOrKnown(context, endpoints, endpoints.map((_, index) => known[index]?.base),
+    (endpoint) => endpoint.baseRevision, (endpoint) => endpoint.previousPath || endpoint.path);
+  return identities.map((entry) => entry === undefined ? "" : entry instanceof Error ? entry : fileIdentity(entry));
 }
 function baseIdentity(context: ReviewContext, endpoint: RecordedEndpoint): string {
   return orThrow(baseIdentities(context, [endpoint])[0]);
@@ -206,11 +226,40 @@ function approvedOnCurrentBase(context: ReviewContext, approved: Buffer, previou
  * memory a capture holds and how long other requests and the agent's commands
  * wait for the lock. */
 const MAX_GROUP_FILES = 200, MAX_GROUP_BYTES = 32 * 1024 * 1024;
+/** Writes a new snapshot in place: one file operation, where replacing a file
+ * takes three, which Windows makes slow for a group of files. Its ID is new and
+ * nothing refers to it until its capture returns, so no reader sees it partly
+ * written; a write that fails removes what it wrote. */
+function writeSnapshot(file: string, snapshot: Snapshot): void {
+  try { fs.writeFileSync(file, JSON.stringify(snapshot, null, 2) + "\n", { mode: 0o600, flag: "wx" }); }
+  catch (error) {
+    // Another file at the path is not this write's.
+    if (errorCode(error) !== "EEXIST") fs.rmSync(file, { force: true });
+    throw error;
+  }
+}
+/** The content of the blobs, read with one Git run that stops once their output
+ * exceeds what one group may hold; null when that or reading fails, and the
+ * blobs are to be checked and read as `headFiles` and `readBlobContents` do. */
+function readBlobsAtOnce(context: ReviewContext, ids: readonly string[]): Map<string, Buffer> | null {
+  if (!ids.length || ids.length > MAX_GROUP_FILES) return null;
+  // Each blob's header line: its object ID, type and size.
+  const maxBuffer = MAX_GROUP_BYTES + ids.length * 128;
+  try { return readBlobs((args, input) => git(context, args, input, maxBuffer), ids); }
+  catch { return null; }
+}
 /** Retains the content of each approved file. The files are read in groups,
  * outside the review lock: their revisions are immutable. A file that cannot be
- * read or stored fails alone; a review that changed or ended fails the whole capture. */
-export function captureApprovalSnapshots(context: ReviewContext, endpoints: readonly FileEndpoint[]): ApprovalSnapshotResult[] {
-  const files = headFiles(context, endpoints), bases = baseIdentities(context, endpoints);
+ * read or stored fails alone; a review that changed or ended fails the whole capture.
+ * Tree entries the stage's diff gave are used as they are. */
+export function captureApprovalSnapshots(context: ReviewContext, endpoints: readonly FileEndpoint[], known: readonly (KnownEntries | undefined)[] = []): ApprovalSnapshotResult[] {
+  const entries = headEntries(context, endpoints, known), bases = baseIdentities(context, endpoints, known);
+  // The files of an ordinary approval are read with one Git run, their sizes
+  // taken from what it read; only content too large for one run is checked first.
+  const read = readBlobsAtOnce(context, entryBlobs(entries));
+  const files = read ? entries.map((entry): HeadFile | Error => entry instanceof Error ? entry
+    : { entry, size: entry && entry.split(" ")[1] === "blob" ? read.get(entry.split(" ")[2])?.length : undefined })
+    : headFiles(context, endpoints, entries);
   // A review that changed or ended while the files were read fails as a whole,
   // not as files that could not be read.
   assertReviewContext(context);
@@ -221,7 +270,8 @@ export function captureApprovalSnapshots(context: ReviewContext, endpoints: read
       bytes += blobToRead(files[end++])?.size ?? 0;
     }
     const group = Array.from({ length: end - start }, (_, offset) => start + offset);
-    const contents = readBlobContents(context, group.flatMap((index) => blobToRead(files[index])?.id ?? []));
+    // Content read at once holds the blobs of every group.
+    const contents = read ?? readBlobContents(context, group.flatMap((index) => blobToRead(files[index])?.id ?? []));
     // A review that changed or ended meanwhile is why its blobs could not be read.
     assertReviewContext(context);
     const snapshots: { index: number; snapshot: Snapshot }[] = [];
@@ -234,7 +284,7 @@ export function captureApprovalSnapshots(context: ReviewContext, endpoints: read
       assertReviewContext(context);
       for (const { index, snapshot } of snapshots) {
         try {
-          atomicJson(approvalSnapshotPath(context.reviewId, snapshot.id), snapshot);
+          writeSnapshot(approvalSnapshotPath(context.reviewId, snapshot.id), snapshot);
           results[index] = { snapshotId: snapshot.id, capturedAt: snapshot.createdAt };
         } catch (error) { results[index] = { error: `Could not store the approved content: ${errorMessage(error)}` }; }
       }

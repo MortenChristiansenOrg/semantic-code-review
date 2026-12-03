@@ -186,6 +186,50 @@ approved, Linux, Node 24.20.0, other test suites running meanwhile:
 commands as one for a single file, and the browser tests count the requests and
 saves of a 450-file group.
 
+## Approving a file
+
+Approving one file still took about half a second on Windows, where each Git
+process takes about 60 ms to start, and longer on large reviews. Its request
+ran seven Git processes: the review's refs were read before and again after the
+request body, `ls-tree` listed the file at the stage's head and base, and
+`cat-file` checked its size and then read it. The page rendered the file as
+pending before it sent the request, and each render worked out every file's
+approval several times over.
+
+The request now reads the review's refs once, after its body. The stage's diff
+already gives each file's mode and blob at both ends; where the diff paired the
+file as the stage records it and the head has it, those are used, and otherwise
+`ls-tree` reads them as before. One `cat-file --batch`, stopped beyond 32 MiB,
+reads the content and so the sizes; larger content is checked first, as before.
+Each snapshot is written in place under its new ID instead of being replaced
+into place. Saving the approval runs one Git process, as before. The page sends
+the request before it renders, and works out each file's and step's approval
+once per render.
+
+From the click until the file shows approved; Windows 11 with Node 24.14.0 and
+Git 2.53.0, the viewer native on Windows; a 3-stage review of 110 files of two
+changed lines each:
+
+| Approval | Before | After |
+| --- | ---: | ---: |
+| One file | 7 Git runs, 525–545 ms | 3 Git runs, 250–265 ms |
+| One file with its diff open | 530–550 ms | 255–265 ms |
+| A group of 26 files | not measured | 330 ms |
+| A group of 110 files | 860 ms | 450–470 ms |
+
+On Linux, Node 24.20.0, with each Git run made 60 ms slower to stand in for
+Windows, and with Git as it is:
+
+| Review | Slow Git, before | Slow Git, after | Git as is, before | Git as is, after |
+| --- | ---: | ---: | ---: | ---: |
+| 150 files | 530–550 ms | 245–260 ms | 85–105 ms | 50–70 ms |
+| 800 files | 625–660 ms | 260–280 ms | 175–210 ms | 70–105 ms |
+| 3,000 files | 960–1,020 ms | 370–400 ms | 550–615 ms | 195–230 ms |
+
+On large reviews most of what remains is rendering the page, which holds a row
+for every file. `viewer-git-runs.test.mjs` checks that approving files runs
+`for-each-ref` and `cat-file --batch` only.
+
 ## Functional effects and limits
 
 - API references are grouped under `scripts/api/`; `API.d.ts` is the small index

@@ -225,6 +225,20 @@ for (const [route, fields] of [["/api/draft-snapshots", { notes: [] }], ["/api/a
   });
 }
 
+test("an approval is checked against its review after its body, and refused once the review ID was replaced", async (t) => {
+  const viewer = await startTracedViewer(t);
+  const { implementationId, reviewId } = viewer.identity;
+  const { response } = await viewer.get("/api/implementation");
+  const [stage] = response.json.implementation.stages, [file] = stage.files;
+  const files = [{ stageId: stage.id, nodeId: file.memberships[0].nodeId, path: file.path, baseRevision: file.baseRevision,
+    headRevision: stage.headRevision, fileRevision: file.revision, ownership: file.memberships[0] }];
+  replaceReviewId(viewer.repository, implementationId, reviewId.replace(/[a-f0-9]{8}$/, "00000000"));
+  const refused = await send(viewer.port, { method: "POST", path: `/api/approval-snapshots?${viewer.scope()}`,
+    headers: { "content-type": "application/json", [KEY_HEADER]: viewer.key }, body: { files } });
+  assert.equal(refused.status, 409);
+  assert.match(refused.json.error, /another review/);
+});
+
 test("the jobs after a request body share one read of the active refs", async (t) => {
   const viewer = await startTracedViewer(t);
   const { implementationId } = viewer.identity;
@@ -266,4 +280,8 @@ test("approving many files at once runs Git as often as approving one", async (t
   const one = await approve(endpoints.slice(0, 1)), all = await approve(endpoints);
   t.diagnostic(`one file: ${one.length} Git runs; ${endpoints.length} files: ${all.length} Git runs`);
   assert.deepEqual(all, one);
+  // The review's refs are read once, after the body; the stage diff gave the
+  // files' tree entries, and their content is read with one run.
+  assert.deepEqual(one.map((command) => command.split(" ")[0]), ["for-each-ref", "cat-file"]);
+  assert.equal(one[1], "cat-file --batch");
 });

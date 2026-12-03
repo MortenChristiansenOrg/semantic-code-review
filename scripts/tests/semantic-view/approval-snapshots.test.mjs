@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { createRepository, initializeImplementation } from '../helpers/repository.mjs';
-import { registerReview, captureReviewContext, captureApprovalSnapshot, captureApprovalSnapshots, compareApprovalSnapshot, patchReviewState, reviewDirectory } from '../../src/semantic-view.ts';
+import { beginStage, createRepository, initializeImplementation, organizeStage } from '../helpers/repository.mjs';
+import { registerReview, captureReviewContext, captureApprovalSnapshot, captureApprovalSnapshots, compareApprovalSnapshot, createViewerDataSource, patchReviewState, reviewDirectory } from '../../src/semantic-view.ts';
 
 function setup(t) {
   const repo = createRepository(t, 'approved-snapshot-'); initializeImplementation(repo);
@@ -66,6 +66,42 @@ test('a batch retains each file as a single capture would, and a file that canno
   assert.equal(stored(results[3]).content.binary, true);
   assert.equal(stored(results[4]).content.exists, false);
   assert.equal(Buffer.from(stored(results.at(-1)).content.bytes, 'base64').toString(), `content ${many.at(-1)}\n`);
+});
+
+test('the tree entries a stage diff gave retain each file as reading the trees would', (t) => {
+  const repo = createRepository(t, 'approved-known-');
+  const lines = (text) => Array.from({ length: 20 }, (_, i) => `${text} ${i}\n`).join('');
+  for (const [file, text] of [['modified.txt', 'before\n'], ['old name.txt', lines('moved')], ['script.sh', 'echo\n'], ['gone.txt', 'bye\n']]) repo.write(file, text);
+  repo.git('add', '.'); repo.git('commit', '-m', 'Base');
+  initializeImplementation(repo); beginStage(repo);
+  repo.write('modified.txt', 'after\n'); repo.git('mv', 'old name.txt', 'new name.txt'); repo.write('new name.txt', `${lines('moved')}more\n`);
+  repo.write('added.txt', 'new\n'); repo.git('rm', '-q', 'gone.txt'); fs.chmodSync(repo.path('script.sh'), 0o755);
+  // Windows checkouts do not record the mode from the file.
+  repo.git('add', '.'); repo.git('update-index', '--chmod=+x', 'script.sh');
+  repo.git('commit', '-m', 'Stage'); organizeStage(repo); repo.semantic('stage', 'finish', '--id', 'implementation');
+  const review = registerReview(repo.root, 'test-implementation', 'Known entries'), context = captureReviewContext(review.id);
+  const source = createViewerDataSource(repo.root);
+  const [stage] = source.implementationData().stages;
+  const endpoints = stage.files.map((file) => ({ stageId: stage.id, nodeId: file.memberships[0].nodeId, path: file.path, previousPath: file.previousPath,
+    baseRevision: stage.baseRevision, headRevision: stage.headRevision, fileRevision: file.revision, ownership: file.memberships[0] }));
+  const known = endpoints.map((endpoint) => source.knownEntries(endpoint));
+  // A deleted file may be a directory at the head, which only its tree says.
+  assert.deepEqual(endpoints.map((endpoint, index) => [endpoint.path, Boolean(known[index])]).sort(),
+    [['added.txt', true], ['gone.txt', false], ['modified.txt', true], ['new name.txt', true], ['script.sh', true]]);
+  assert.equal(endpoints.find((endpoint) => endpoint.path === 'new name.txt').previousPath, 'old name.txt');
+  // The diff pairs the file with its previous path only as the stage records it.
+  assert.equal(source.knownEntries({ ...endpoints.find((endpoint) => endpoint.path === 'new name.txt'), previousPath: undefined }), undefined);
+  const stored = (result) => { const { id, createdAt, ...snapshot } = JSON.parse(fs.readFileSync(path.join(reviewDirectory(context.reviewId), 'snapshots', result.snapshotId + '.json'), 'utf8')); return snapshot; };
+  const read = captureApprovalSnapshots(context, endpoints), given = captureApprovalSnapshots(context, endpoints, known);
+  assert.deepEqual(given.map(stored), read.map(stored));
+  assert.match(given.map(stored).find((snapshot) => snapshot.endpoint.path === 'script.sh').content.mode, /^100755$/);
+  // A replacement ref does not change what is retained, as the diff shows the object itself.
+  const modified = endpoints.findIndex((endpoint) => endpoint.path === 'modified.txt');
+  const original = repo.git('rev-parse', `${stage.headRevision}:modified.txt`);
+  repo.write('other.txt', 'replaced\n');
+  repo.git('replace', original, repo.git('hash-object', '-w', 'other.txt'));
+  const [replacedRead] = captureApprovalSnapshots(context, [endpoints[modified]]), [replacedGiven] = captureApprovalSnapshots(context, [endpoints[modified]], [known[modified]]);
+  for (const result of [replacedRead, replacedGiven]) assert.equal(Buffer.from(stored(result).content.bytes, 'base64').toString(), 'after\n');
 });
 
 test('a batch retains a path that became a directory, and an unreadable blob fails only its file', (t) => {
@@ -163,6 +199,12 @@ test('oversized approved and current blobs retain identity without storing misle
   const approvedLarge = compareApprovalSnapshot(context, large.snapshotId, endpoint(repo));
   assert.match(approvedLarge.unsupported, /20 MiB/); assert.equal(approvedLarge.approved.size, size);
   assert.equal(approvedLarge.approved.sha256, null); assert.match(approvedLarge.current.sha256, /^[a-f0-9]{64}$/);
+  // Content beyond what one Git run reads at once is checked before it is read.
+  const larger = 33 * 1024 * 1024;
+  repo.commitFile('code.txt', Buffer.alloc(larger, 66), 'Content larger than one read');
+  const [largest] = captureApprovalSnapshots(context, [endpoint(repo)]);
+  const retained = JSON.parse(fs.readFileSync(path.join(reviewDirectory(context.reviewId), 'snapshots', largest.snapshotId + '.json'), 'utf8'));
+  assert.equal(retained.content.size, larger); assert.equal(retained.content.bytes, ''); assert.match(retained.content.unsupported, /20 MiB/);
 });
 
 test('full-file approval comparisons include unchanged context and reject unknown modes', (t) => {
