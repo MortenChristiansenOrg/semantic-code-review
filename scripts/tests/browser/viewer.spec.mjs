@@ -780,7 +780,8 @@ test('opening another editor keeps unsaved note and reply text as unfinished dra
   await expect(keptReply).toHaveClass(/is-unfinished/);
   await expect(keptReply.locator('.tmsg-draft-tag')).toHaveText('Unfinished');
   await expect(page.locator('textarea[name="nc-body"]')).toHaveValue('');
-  await page.keyboard.press('Escape');
+  // Escape would first close a tooltip the pointer may now rest on.
+  await page.locator('[data-action="compose-cancel"]').click();
   await expect(page.locator('textarea[name="nc-body"]')).toHaveCount(0);
   // Both are listed in the notes, survive a reload, and wait until saved.
   await reload(page);
@@ -814,7 +815,7 @@ test('leaving a note editor lists its text as unfinished, and Cancel discards on
   await expect(page.locator('.file-notes .note-compose')).toHaveCount(1);
   await expect(input).toHaveValue('Typed, then left');
   await expect(page.locator('.file-notes .nc-save')).toHaveText('Add note');
-  await expect.poll(async () => (await storedOnServer(page, 'http://localhost/api/review-state?review=browser-review')).comments.map((note) => [note.body, Boolean(note.unfinished)]))
+  await expect.poll(async () => (await storedOnServer(page, 'http://localhost/api/review-state?review=browser-review')).comments?.map((note) => [note.body, Boolean(note.unfinished)]))
     .toEqual([['Saved note', false], ['Typed, then left', true]]);
   await page.locator('.file-notes [data-action="compose-cancel"]').click();
   await expect(page.locator('.file-notes .tnote')).toHaveCount(1);
@@ -843,7 +844,7 @@ test('Cancel after leaving puts back a legacy personal note and removes a reply 
   await page.locator('.file-notes textarea[name="nc-body"]').fill('Now feedback');
   await page.locator('.hero-sum').click();
   await expect(page.locator('.tb-btn[data-action="toggle-notes"]')).toBeVisible();
-  await expect.poll(async () => (await storedOnServer(page, 'http://localhost/api/review-state?review=browser-review')).comments[0].unfinished).toBe(true);
+  await expect.poll(async () => (await storedOnServer(page, 'http://localhost/api/review-state?review=browser-review')).comments?.[0]?.unfinished).toBe(true);
   await page.locator('.file-notes [data-action="compose-cancel"]').click();
   await expect(page.locator('.file-notes .tnote')).toContainText('Legacy note');
   await expect(page.locator('.file-notes .tnote')).toHaveClass(/mode-personal/);
@@ -889,7 +890,7 @@ test('a file still uploading when another editor opens lands on the unfinished d
   await expect(page.locator('.file-notes .tnote.is-unfinished')).toHaveCount(1);
   release();
   await expect(page.locator('.file-notes .tnote.is-unfinished')).toContainText('later.txt');
-  await page.keyboard.press('Escape');
+  await page.locator('.stage [data-action="compose-cancel"]').click();
   await reload(page);
   await openFile(page);
   await expect(page.locator('.file-notes .tnote.is-unfinished')).toContainText('later.txt');
@@ -917,11 +918,11 @@ test('a draft with a running upload cannot be reopened or cancelled until the fi
   await expect(kept.locator('[data-action="edit-note"]')).toBeDisabled();
   release();
   await expect(kept).toContainText('second.txt');
-  await page.keyboard.press('Escape');
+  await page.locator('.stage [data-action="compose-cancel"]').click();
   await kept.locator('[data-action="edit-note"]').click();
   await page.getByRole('button', { name: 'Remove first.txt', exact: true }).click();
   await page.locator('.hero-sum').click();
-  await expect.poll(async () => (await storedOnServer(page, 'http://localhost/api/review-state?review=browser-review')).comments[0].attachments.map((file) => file.filename)).toEqual(['second.txt']);
+  await expect.poll(async () => (await storedOnServer(page, 'http://localhost/api/review-state?review=browser-review')).comments?.[0]?.attachments?.map((file) => file.filename)).toEqual(['second.txt']);
   await page.locator('.file-notes [data-action="compose-cancel"]').click();
   await expect(kept).toContainText('first.txt');
   await expect(kept).toContainText('second.txt');
