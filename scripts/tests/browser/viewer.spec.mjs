@@ -866,7 +866,7 @@ test('a line note kept when its editor is left keeps the file snapshot it was wr
   await page.locator('.nc-opt').filter({ hasText: 'Feedback' }).click();
   await page.locator('textarea[name="nc-body"]').fill('Check this line');
   await saveAction(page, () => page.locator('.hero-sum').click(), (state) => state.comments?.[0]?.unfinished && state.comments[0].snapshot?.fileRevision === 'rev');
-  data.stages[0].baseRevision = 'c'.repeat(40); data.stages[0].headRevision = 'd'.repeat(40);
+  data.stages[0].baseRevision = 'c'.repeat(40); data.stages[0].headRevision = 'd'.repeat(40); data.stages[0].files[0].revision = 'rev-restacked';
   await publish(page, data, 'restacked');
   await page.locator('.cinema-diff textarea[name="nc-body"]').press('Control+Enter');
   await showNotes(page);
@@ -893,6 +893,31 @@ test('a file still uploading when another editor opens lands on the unfinished d
   await reload(page);
   await openFile(page);
   await expect(page.locator('.file-notes .tnote.is-unfinished')).toContainText('later.txt');
+  expect(errors).toEqual([]);
+});
+
+test('Cancel puts back attachments removed from a draft reopened while its upload runs', async ({ page }) => {
+  const errors = await mount(page);
+  await openFile(page);
+  await page.locator('.file-notes .thread-add').click();
+  await page.locator('.file-notes textarea[name="nc-body"]').fill('With files');
+  await page.getByLabel('Attach files', { exact: true }).setInputFiles({ name: 'first.txt', mimeType: 'text/plain', buffer: Buffer.from('First') });
+  await expect(page.locator('.note-compose .attachment-name')).toHaveText('first.txt');
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/attachments?*', async (route) => { await pending; await route.fallback(); });
+  const uploadStarted = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/attachments');
+  await page.getByLabel('Attach files', { exact: true }).setInputFiles({ name: 'second.txt', mimeType: 'text/plain', buffer: Buffer.from('Second') });
+  await uploadStarted;
+  await page.locator('.stage [data-action="comment"][data-kind="stage"][data-id="first"]').first().click();
+  await page.locator('.file-notes .tnote.is-unfinished [data-action="edit-note"]').click();
+  await page.getByRole('button', { name: 'Remove first.txt', exact: true }).click();
+  await expect(page.locator('.note-compose .attachment-name')).toHaveCount(0);
+  await page.locator('.file-notes [data-action="compose-cancel"]').click();
+  release();
+  const kept = page.locator('.file-notes .tnote.is-unfinished');
+  await expect(kept).toContainText('first.txt');
+  await expect(kept).toContainText('second.txt');
   expect(errors).toEqual([]);
 });
 

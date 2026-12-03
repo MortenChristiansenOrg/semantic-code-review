@@ -1,11 +1,11 @@
 // The actions of the page's controls, dispatched by their data-action.
 import { agent, answerAgent, copyAgentCommand, minimizedAgentQuestions, sendingDrafts, stopAgent } from "./agent";
 import { approveGroup, changeApproval } from "./approval-state";
-import { editorAttachments, uploadStatus } from "./attachments";
+import { editorAttachments } from "./attachments";
 import { app } from "./context";
 import { openCodeInsight, openEvidence } from "./dialogs";
 import { approvalBaseIncluded, approvalComparisons, comparisonKey, ensureFileDiff, loadApprovalComparison, markdownPreviews, markdownUrl, sinceApprovalEnabled } from "./diffs";
-import { cancelCompose, cancelReply, closeReply, compose, focusComposer, keepEditorText, openComment, openNoteEdit, replyEditId, replyTo, setCompose, setReply } from "./editor";
+import { cancelCompose, cancelReply, closeReply, compose, editReply, focusComposer, keepEditorText, openComment, openNoteEdit, replyEditId, replyTo, setCompose, setReply } from "./editor";
 import { exportFeedback, threadAction, toggleThreadCollapse } from "./feedback-actions";
 import { openFileSearch } from "./file-search-dialog";
 import { fileCodeInsights, insightFingerprint, insightReviewState } from "./insights";
@@ -246,13 +246,13 @@ export function installActions(): void {
       if (kept) persist();
       render(); focusComposer();
     } else if (a === "reply-edit") {
-      if (btn.dataset.replyId === undefined || sendingDrafts.has(btn.dataset.replyId)) return;
+      const threadId = btn.dataset.id;
+      if (threadId === undefined || btn.dataset.replyId === undefined || sendingDrafts.has(btn.dataset.replyId)) return;
       const draft = pendingReplies().find((r) => r.id === btn.dataset.replyId);
       if (!draft) return;
       const kept = keepEditorText();
       setCompose(null);
-      // A running upload adds its file to the draft's own array, so the editor shares it.
-      setReply(btn.dataset.id ?? null, draft.body, uploadStatus.get(draft.attachments)?.busy ? draft.attachments : structuredClone(draft.attachments || []), draft.id);
+      editReply(threadId, draft);
       if (kept) persist();
       render(); focusComposer();
     } else if (a === "reply-del") {
