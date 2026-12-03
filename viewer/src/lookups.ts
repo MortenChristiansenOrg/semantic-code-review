@@ -23,6 +23,8 @@ export function approvalEntry(id: string): MembershipEntry | null {
   return result;
 }
 const approvalEntries = new Map<string, { id: string; entry: FileEntry; result: MembershipEntry }>();
+/** Forgets the entries of an implementation the page no longer shows. */
+export const forgetApprovalEntries = (): void => approvalEntries.clear();
 function findApprovalEntry(id: string): MembershipEntry | null {
   if (!id.startsWith("m:")) return null;
   try {

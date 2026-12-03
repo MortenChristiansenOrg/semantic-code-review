@@ -8,7 +8,7 @@ import { data } from "./context";
 import { compose, rememberDraftSnapshot } from "./editor";
 import { exportWorking } from "./feedback-actions";
 import { rebuildFileSearchIndex, refreshFileSearch } from "./file-search-dialog";
-import { allAcceptance, artifactThreads, fileBaseRevision, fileById, fileByPreviousId, fileKey, flatFiles, nodeTitleById, requirements, stageById, stageNumberById } from "./lookups";
+import { allAcceptance, artifactThreads, fileBaseRevision, fileById, fileByPreviousId, fileKey, flatFiles, forgetApprovalEntries, nodeTitleById, requirements, stageById, stageNumberById } from "./lookups";
 import { render } from "./render";
 import { markReviewEnded } from "./saved-reviews";
 import { flushReviewState, reviewEnded, reviewEndOf, state } from "./state";
@@ -120,7 +120,7 @@ export function adoptImplementation(next: ImplementationData): void {
   const previousFiles = new Map(fileById);
   Object.assign(data, next);
   nodeTitleById.clear(); stageById.clear(); stageNumberById.clear();
-  fileById.clear(); fileByPreviousId.clear(); flatFiles.length = 0;
+  fileById.clear(); fileByPreviousId.clear(); flatFiles.length = 0; forgetApprovalEntries();
   data.stages.forEach((stage, index) => {
     stageById.set(stage.id, stage); stageNumberById.set(stage.id, index + 1);
     stage.nodes.forEach((node) => nodeTitleById.set(`${stage.id}:${node.id}`, node.title));

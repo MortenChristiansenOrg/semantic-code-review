@@ -95,6 +95,13 @@ test('the tree entries a stage diff gave retain each file as reading the trees w
   const read = captureApprovalSnapshots(context, endpoints), given = captureApprovalSnapshots(context, endpoints, known);
   assert.deepEqual(given.map(stored), read.map(stored));
   assert.match(given.map(stored).find((snapshot) => snapshot.endpoint.path === 'script.sh').content.mode, /^100755$/);
+  // A replacement ref does not change what is retained, as the diff shows the object itself.
+  const modified = endpoints.findIndex((endpoint) => endpoint.path === 'modified.txt');
+  const original = repo.git('rev-parse', `${stage.headRevision}:modified.txt`);
+  repo.write('other.txt', 'replaced\n');
+  repo.git('replace', original, repo.git('hash-object', '-w', 'other.txt'));
+  const [replacedRead] = captureApprovalSnapshots(context, [endpoints[modified]]), [replacedGiven] = captureApprovalSnapshots(context, [endpoints[modified]], [known[modified]]);
+  for (const result of [replacedRead, replacedGiven]) assert.equal(Buffer.from(stored(result).content.bytes, 'base64').toString(), 'after\n');
 });
 
 test('a batch retains a path that became a directory, and an unreadable blob fails only its file', (t) => {

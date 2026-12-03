@@ -44,8 +44,10 @@ export function approvalSnapshotPath(reviewId: string, snapshotId: string) {
   if (!/^[a-f0-9]{32}$/.test(snapshotId)) throw new Error("Invalid approval snapshot identity.");
   return path.join(reviewDirectory(reviewId), "snapshots", snapshotId + ".json");
 }
+/** Runs Git on the objects themselves, as the viewer's diffs and the stage diff
+ * whose tree entries a capture may use read them, whatever replacement refs say. */
 function git(context: ReviewContext, args: string[], input?: Buffer, maxBuffer?: number): Buffer {
-  return runReviewCommand(context, "git", ["--literal-pathspecs", ...args], { encoding: null, input, maxBuffer });
+  return runReviewCommand(context, "git", ["--no-replace-objects", "--literal-pathspecs", ...args], { encoding: null, input, maxBuffer });
 }
 /** Characters of paths per `ls-tree` run, which keeps its command line well
  * within the shortest platform limit (Windows: 32,767). */
