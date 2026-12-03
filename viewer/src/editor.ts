@@ -108,7 +108,8 @@ function keepComposer(): boolean {
 
 // Keeps the reply's text in its reply draft, adding an unfinished one for a new reply.
 function keepReply(): boolean {
-  if (!replyTo || !artifactThreadById(replyTo)) return false;
+  // A reply to a thread that went away is kept too, like a saved one: sending skips it.
+  if (!replyTo) return false;
   if (!Array.isArray(state.replyDrafts)) state.replyDrafts = [];
   if (replyEditId == null) {
     if (!hasContent(replyDraft, replyAttachments)) return false;
@@ -235,8 +236,10 @@ export function openComment(kind: NoteKind, id: string, stageId?: string): void 
 // Edit a browser-local draft note in place. Exported notes are immutable.
 export function openNoteEdit(index: number): void {
   const c = noteAt(index);
-  if (!c || c.exported || uploading(c.attachments)) return;
-  keepEditorText();
+  if (!c || c.exported) return;
+  // Keeping the open editor first joins its running upload to the note it kept.
+  if (keepEditorText()) persist();
+  if (uploading(c.attachments)) { render(); return; }
   closeReply();
   compose = {
     kind: c.kind,

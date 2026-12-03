@@ -249,8 +249,11 @@ export function installActions(): void {
       const threadId = btn.dataset.id;
       if (threadId === undefined || btn.dataset.replyId === undefined || sendingDrafts.has(btn.dataset.replyId)) return;
       const draft = pendingReplies().find((r) => r.id === btn.dataset.replyId);
-      if (!draft || uploading(draft.attachments)) return;
+      if (!draft) return;
+      // Keeping the open editor first joins its running upload to the draft it kept.
       const kept = keepEditorText();
+      if (kept) persist();
+      if (uploading(draft.attachments)) { render(); return; }
       setCompose(null);
       setReply(threadId, draft.body, structuredClone(draft.attachments || []), draft.id);
       if (kept) persist();
