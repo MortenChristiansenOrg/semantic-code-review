@@ -4,7 +4,7 @@ import type { ApprovalEndpoint, ApprovalRecord, ApprovalSnapshotResult, ChangeNo
 import * as api from "./api";
 import { aggregateApprovalState, type ApprovalState } from "./approvals";
 import { data } from "./context";
-import { activeFileNodeId, approvalEntry, fileApprovalKey, fileBaseRevision, flatFiles, nodeFileList, stageById, stageFileApprovals, stageOf } from "./lookups";
+import { activeFileNodeId, approvalEntry, fileApprovalKey, fileBaseRevision, flatFiles, nodeFileApprovals, nodeFileList, stageById, stageFileApprovals, stageOf } from "./lookups";
 import { errorMessage, failureOf, isRecord } from "./narrow";
 import { render } from "./render";
 import { markReviewEnded } from "./saved-reviews";
@@ -43,11 +43,26 @@ export function unsavedApprovalChanges(): string[] {
 export function revisionFor(id: string): string | null {
   const entry = approvalEntry(id);
   if (!entry?.file.revision) return null;
+  // The entry stays the same object while its file and ownership do.
+  const known = revisions.get(entry);
+  if (known !== undefined) return known;
   const m = entry.membership;
   // An unknown classification keys the approval as recorded, as it did before the server narrowed it.
-  return JSON.stringify([entry.file.revision, m.classification ?? m.recordedClassification, m.hunks || null, m.lineRanges || null]);
+  const revision = JSON.stringify([entry.file.revision, m.classification ?? m.recordedClassification, m.hunks || null, m.lineRanges || null]);
+  revisions.set(entry, revision);
+  return revision;
 }
+const revisions = new WeakMap<MembershipEntry, string>();
 export function approvalRevision(rec: ApprovalRecord): string | null {
+  const known = recordRevisions.get(rec);
+  if (known && known.rev === rec.rev) return known.revision;
+  const revision = readApprovalRevision(rec);
+  recordRevisions.set(rec, { rev: rec.rev, revision });
+  return revision;
+}
+/** Each record's revision, as read from the `rev` it had. */
+const recordRevisions = new WeakMap<ApprovalRecord, { rev: ApprovalRecord["rev"]; revision: string | null }>();
+function readApprovalRevision(rec: ApprovalRecord): string | null {
   // Older approvals included the base commit, although the file revision
   // already identifies both sides of the diff. Preserve their ownership key.
   try {
@@ -197,7 +212,10 @@ export function approveFiles(ids: readonly string[]): Promise<void> | undefined 
     finally { approvals.forEach(({ id }) => approvalOps.delete(id)); reconcileApprovals(); render(); }
   });
   fileApprovals = operation.catch(() => undefined);
-  approvals.forEach(({ id }) => approvalOps.set(id, operation)); render();
+  approvals.forEach(({ id }) => approvalOps.set(id, operation));
+  // Rendering the approvals as pending waits for their request to be sent, which
+  // starts once nothing else is captured, so the request need not wait for the render.
+  queueMicrotask(render);
   return operation;
 }
 /** The last file approval started; it settles once it is stored or failed. */
@@ -233,8 +251,9 @@ export function previousApprovalId(id: string): string | null {
 // Commit IDs change after an amend/rebase. The newest occurrence can still use
 // the reviewer's last full-file sign-off, while historical approvals stay put.
 export function remotePreviousApprovalId(id: string): string | null {
+  if (!data.remote) return null;
   const entry = approvalEntry(id);
-  if (!data.remote || !entry?.stage.id.startsWith("commit-") || entry.nodeId !== "changes") return null;
+  if (!entry?.stage.id.startsWith("commit-") || entry.nodeId !== "changes") return null;
   const index = flatFiles.findIndex((item) => item.id === entry.id);
   if (flatFiles.slice(index + 1).some((item) => item.file.path === entry.file.path || item.file.previousPath === entry.file.path)) return null;
   const paths = [entry.file.path, entry.file.previousPath, ...(entry.file.previousPaths || [])].filter((path): path is string => Boolean(path));
@@ -258,7 +277,23 @@ export function approvalRecord(id: string): ApprovalRecord | null {
   if (id.startsWith("m:")) return typeof rec.rev === "string" && rec.rev.length > 0 ? rec : null;
   return stageById.has(id) && rec.rev === null ? rec : null;
 }
+/** The approval states of files and of nodes read while a page model is built, when one is. */
+let modelStates: Map<string, ApprovalState> | null = null, modelNodeStates: Map<string, ApprovalState> | null = null;
+/** Builds a page model. Building reads approvals only, and reads the state of
+ * each file several times, so each state is worked out once while it builds. */
+export function buildingModel<T>(build: () => T): T {
+  if (modelStates) return build();
+  modelStates = new Map(); modelNodeStates = new Map();
+  try { return build(); } finally { modelStates = null; modelNodeStates = null; }
+}
 export function approvalState(id: string): ApprovalState {
+  const known = modelStates?.get(id);
+  if (known) return known;
+  const result = currentApprovalState(id);
+  modelStates?.set(id, result);
+  return result;
+}
+function currentApprovalState(id: string): ApprovalState {
   const rec = approvalRecord(id);
   if (rec) {
     if (id.startsWith("m:")) return approvalRevision(rec) === revisionFor(id) && rec.path === approvalEntry(id)?.file.path ? "approved" : "stale";
@@ -272,9 +307,11 @@ export function approvalState(id: string): ApprovalState {
 }
 export const approved = (id: string): boolean => approvalState(id) === "approved";
 export function nodeApprovalState(stage: ViewerStage, node: ChangeNode): ApprovalState {
-  return aggregateApprovalState(
-    nodeFileList(stage, node).map((file) => approvalState(fileApprovalKey(stage.id, node.id, file.path))),
-  );
+  const key = `${stage.id}\0${node.id}`, known = modelNodeStates?.get(key);
+  if (known) return known;
+  const result = aggregateApprovalState(nodeFileApprovals(stage, node).map(approvalState));
+  modelNodeStates?.set(key, result);
+  return result;
 }
 export function stageNodesApproved(stage: ViewerStage): boolean {
   return stage.nodes.every((node) => nodeApprovalState(stage, node) === "approved");

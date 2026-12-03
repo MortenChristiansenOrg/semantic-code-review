@@ -1,5 +1,5 @@
 // Rendering the page from its model, and what runs after each render.
-import { approvalErrors } from "./approval-state";
+import { approvalErrors, buildingModel } from "./approval-state";
 import { app } from "./context";
 import { animateDetails } from "./details";
 import { loadOpenDiffs } from "./diffs";
@@ -38,7 +38,7 @@ export function renderView(): void {
   if (reviewEnded) { renderPage(app, null); setReviewsOpen(true); updateReviewList(); return; }
   beginThreadLists();
   updateReplyToasts();
-  const model: PageView = {
+  const model: PageView = buildingModel(() => ({
     topbar: topbarModel(),
     agentBar: agentBarModel(),
     notices: {
@@ -49,7 +49,7 @@ export function renderView(): void {
     story: storyModel(),
     coverage: coverageModel(),
     notes: notesPanelModel(),
-  };
+  }));
   setRenderingPage(true);
   try { renderPage(app, model); } finally { setRenderingPage(false); }
   endThreadLists();
