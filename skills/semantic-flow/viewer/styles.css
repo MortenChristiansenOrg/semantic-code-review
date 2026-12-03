@@ -887,6 +887,9 @@ a.req-src-ref:hover, a.req-src-ref:focus-visible { text-decoration: underline; }
   color: var(--faint);
 }
 .tnote.is-sent, .note.is-sent { opacity: .7; }
+/* a draft kept from an editor left without saving; it waits until saved */
+.tnote.is-unfinished .tnote-state, .tmsg-draft.is-unfinished .tmsg-draft-tag { color: var(--warn); }
+.tmsg-draft.is-unfinished, .tnote.is-unfinished .tmsg-user { border-style: dashed; border-color: var(--warn); background: color-mix(in srgb, var(--warn) 6%, var(--ink-2)); }
 .note-convos { display: grid; gap: 8px; margin-bottom: 14px; }
 .note-convos .tthread { margin: 0; }
 .notes-empty.small { padding: 12px 0; text-align: left; }

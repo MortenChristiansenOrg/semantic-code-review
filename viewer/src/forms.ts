@@ -1,8 +1,8 @@
 // The page's forms: editor text, note and reply drafts, and agent answers.
-import type { DraftNote, NoteMode } from "../../scripts/src/shared/viewer-protocol";
+import type { NoteMode } from "../../scripts/src/shared/viewer-protocol";
 import { agentAnswers, answerAgent, autoSendFeedback, sendingDrafts, setAutoSendPreferred } from "./agent";
 import { uploadOps } from "./attachments";
-import { compose, draftSnapshots, rememberDraftSnapshot, replyAttachments, saveReplyDraft, setCompose, setReplyDraft } from "./editor";
+import { compose, composedNote, keepEditorText, replyAttachments, saveReplyDraft, setCompose, setReplyDraft } from "./editor";
 import { render } from "./render";
 import { persist, state } from "./state";
 import { isNoteMode } from "./stored-state";
@@ -12,8 +12,42 @@ import type { Note } from "./types";
 
 // Keep unsent editor text in state for persistence and live updates.
 
+/** Where the pointer is pressed, or null while it is not. */
+let pressed: Element | null = null;
+/** An editor left while the pointer was pressed, kept once the press ends. */
+let leftWhilePressed: Element | null = null;
+// Keeps the text of an editor the reviewer left as an unfinished draft.
+function keepLeftEditor(form: Element): void {
+  if (form.isConnected && form.contains(document.activeElement)) return;
+  if (keepEditorText()) { persist(); render(); }
+}
+function releasePointer(): void {
+  pressed = null;
+  const form = leftWhilePressed;
+  leftWhilePressed = null;
+  // Keeping the draft moves the editor, so it waits until the click the press
+  // makes has landed where it was aimed; that click may keep the draft itself.
+  if (form) setTimeout(() => keepLeftEditor(form));
+}
+
 /** Keeps editor text in state and saves submitted notes, replies and answers. */
 export function installForms(): void {
+  document.addEventListener("pointerdown", (e) => { pressed = e.target instanceof Element ? e.target : null; }, true);
+  document.addEventListener("pointerup", releasePointer, true);
+  document.addEventListener("pointercancel", releasePointer, true);
+  // A release outside the window may never arrive.
+  document.addEventListener("pointermove", (e) => { if (pressed && !e.buttons) releasePointer(); }, true);
+  window.addEventListener("blur", () => { if (pressed) releasePointer(); });
+  // Leaving a note or reply editor keeps its text as an unfinished draft in the notes.
+  document.addEventListener("focusout", (e) => {
+    const form = e.target instanceof Element ? e.target.closest("form[data-note-form], form[data-reply-form]") : null;
+    if (!form || (e.relatedTarget instanceof Node && form.contains(e.relatedTarget))) return;
+    // A button pressed in the form may not take focus (Safari), and the press's
+    // own click may close the editor, so a press is waited out wherever it is.
+    if (pressed) { leftWhilePressed = form; return; }
+    // Switching to another window or tab leaves focus in the form, so wait to see where it went.
+    setTimeout(() => keepLeftEditor(form));
+  });
   document.addEventListener("input", (e) => {
     const t = e.target;
     // Every field below is a textarea.
@@ -61,13 +95,11 @@ export function installForms(): void {
       if (compose) {
         if (compose.editIndex != null) {
           const c = noteAt(compose.editIndex);
-          if (c && !c.exported && !sendingDrafts.has(c)) { c.body = body; c.mode = mode; c.attachments = structuredClone(compose.attachments || []); saved = c; }
+          if (c && !c.exported && !sendingDrafts.has(c)) {
+            c.body = body; c.mode = mode; c.attachments = structuredClone(compose.attachments || []); delete c.unfinished; saved = c;
+          }
         } else {
-          const note: DraftNote = { kind: compose.kind, id: compose.id, body, mode, attachments: structuredClone(compose.attachments || []), createdAt: Date.now() };
-          if (compose.stageId) note.stageId = compose.stageId;
-          if (compose.nodeId) note.nodeId = compose.nodeId;
-          const snapshot = draftSnapshots.get(compose);
-          if (snapshot) draftSnapshots.set(note, snapshot); else rememberDraftSnapshot(note);
+          const note = composedNote(compose, body, mode);
           state.comments.push(note);
           saved = note;
         }

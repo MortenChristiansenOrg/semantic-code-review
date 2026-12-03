@@ -11,7 +11,7 @@ import { adoptViewerSnapshot } from "./polling";
 import { render } from "./render";
 import { persist, state } from "./state";
 import { labelFor } from "./thread-models";
-import { artifactThreadsForElement, heldThreadCopies, localVisibleForElement, noteAt, pendingFeedback, pendingReplies, threadCollapsed, threadLineId, threadOps } from "./threads";
+import { artifactThreadsForElement, heldThreadCopies, localVisibleForElement, noteAt, pendingFeedback, pendingReplies, sendableReplies, threadCollapsed, threadLineId, threadOps } from "./threads";
 import { errorMessage, failureOf } from "./narrow";
 import type { Note } from "./types";
 import { cssEsc } from "./util";
@@ -95,7 +95,7 @@ export async function exportFeedback(only: DraftSelection | null = null): Promis
   // A draft open in an editor waits until its edit is saved.
   const editingNote = compose?.editIndex != null ? noteAt(compose.editIndex) : null;
   const pending = pendingFeedback().filter(({ c }) => c !== editingNote && (!only || only.notes.has(c)));
-  const replies = pendingReplies().filter((draft) => draft.id !== replyEditId && (!only || only.replies.has(draft.id)));
+  const replies = sendableReplies().filter((draft) => draft.id !== replyEditId && (!only || only.replies.has(draft.id)));
   if (!pending.length && !replies.length) return;
   // Each send locks and releases only its own drafts.
   const locked: (Note | string)[] = [...pending.map(({ c }) => c), ...replies.map((draft) => draft.id)];

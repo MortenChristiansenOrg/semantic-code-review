@@ -758,6 +758,177 @@ test('editing a draft from the notes panel focuses its visible form and survives
   await expect(page.locator('.side.notes .tnote')).toContainText('Draft');
 });
 
+test('opening another editor keeps unsaved note and reply text as unfinished drafts that are sent only once saved', async ({ page }) => {
+  const data = fixture();
+  data.feedback = [thread('talk')];
+  const errors = await mount(page, data, { openThreads: { first: true } });
+  await openFile(page);
+  await page.locator('.file-notes .thread-add').click();
+  await page.locator('.nc-opt').filter({ hasText: 'Feedback' }).click();
+  await page.locator('textarea[name="nc-body"]').fill('Half a thought');
+  // Opening a reply keeps the note as an unfinished draft in its place.
+  await page.locator('.stage [data-action="thread-reply"]').click();
+  const kept = page.locator('.file-notes .tnote').filter({ hasText: 'Half a thought' });
+  await expect(kept).toHaveClass(/is-unfinished/);
+  await expect(kept.locator('.tnote-state')).toHaveText('Unfinished');
+  const reply = page.locator('.stage textarea[name="reply-body"]');
+  await expect(reply).toBeFocused();
+  await reply.fill('Half a reply');
+  // Opening a note keeps the reply as an unfinished draft in its thread.
+  await page.locator('.stage [data-action="comment"][data-kind="stage"][data-id="first"]').first().click();
+  const keptReply = page.locator('.stage .tmsg-draft').filter({ hasText: 'Half a reply' });
+  await expect(keptReply).toHaveClass(/is-unfinished/);
+  await expect(keptReply.locator('.tmsg-draft-tag')).toHaveText('Unfinished');
+  await expect(page.locator('textarea[name="nc-body"]')).toHaveValue('');
+  // Escape would first close a tooltip the pointer may now rest on.
+  await page.locator('[data-action="compose-cancel"]').click();
+  await expect(page.locator('textarea[name="nc-body"]')).toHaveCount(0);
+  // Both are listed in the notes, survive a reload, and wait until saved.
+  await reload(page);
+  await showNotes(page);
+  const notes = page.locator('.side.notes');
+  await expect(notes.locator('.tnote.is-unfinished')).toContainText('Half a thought');
+  await expect(notes.locator('.tmsg-draft.is-unfinished')).toContainText('Half a reply');
+  await expect(page.locator('.notes-export')).toHaveText('Prepare feedback');
+  await expect(page.locator('.notes-export')).toBeDisabled();
+  await notes.locator('.tnote.is-unfinished [data-action="edit-note"]').click();
+  await expect(notes.locator('.nc-save')).toHaveText('Save note');
+  await notes.locator('textarea[name="nc-body"]').fill('A whole thought');
+  await notes.locator('textarea[name="nc-body"]').press('Control+Enter');
+  await expect(notes.locator('.tnote').filter({ hasText: 'A whole thought' }).locator('.tnote-state')).toHaveText('Draft');
+  await expect(page.locator('.notes-export')).toHaveText('Prepare feedback (1)');
+  await notes.locator('.tmsg-draft.is-unfinished [data-action="reply-edit"]').click();
+  await notes.locator('textarea[name="reply-body"]').press('Control+Enter');
+  await expect(notes.locator('.tmsg-draft').filter({ hasText: 'Half a reply' }).locator('.tmsg-draft-tag')).toHaveText('Draft');
+  await expect(page.locator('.notes-export')).toHaveText('Prepare feedback (2)');
+  expect(errors).toEqual([]);
+});
+
+test('leaving a note editor lists its text as unfinished, and Cancel discards only what this editor changed', async ({ page }) => {
+  const errors = await mount(page, fixture(), { notesOpen: false, comments: [{ kind: 'file', id: fileId, nodeId: 'first-one', body: 'Saved note', mode: 'personal', createdAt: 1 }] });
+  await openFile(page);
+  await page.locator('.file-notes .thread-add').click();
+  const input = page.locator('.file-notes textarea[name="nc-body"]');
+  await input.fill('Typed, then left');
+  await page.locator('.hero-sum').click();
+  // The editor stays open with its text, which is now kept in the notes.
+  await expect(page.locator('.file-notes .note-compose')).toHaveCount(1);
+  await expect(input).toHaveValue('Typed, then left');
+  await expect(page.locator('.file-notes .nc-save')).toHaveText('Add note');
+  await expect.poll(async () => (await storedOnServer(page, 'http://localhost/api/review-state?review=browser-review')).comments?.map((note) => [note.body, Boolean(note.unfinished)]))
+    .toEqual([['Saved note', false], ['Typed, then left', true]]);
+  await page.locator('.file-notes [data-action="compose-cancel"]').click();
+  await expect(page.locator('.file-notes .tnote')).toHaveCount(1);
+  await expect(page.locator('.file-notes .tnote')).toContainText('Saved note');
+  // Cancel after leaving an edit puts the saved note back as it was.
+  await page.locator('.file-notes [data-action="edit-note"]').click();
+  await page.locator('.file-notes textarea[name="nc-body"]').fill('Changed, then left');
+  await page.locator('.hero-sum').click();
+  await expect(page.locator('.file-notes .note-compose')).toHaveCount(1);
+  await showNotes(page);
+  await expect(page.locator('.side.notes .tnote.is-unfinished')).toHaveCount(0);
+  await expect(page.locator('.side.notes textarea[name="nc-body"]')).toHaveValue('Changed, then left');
+  await page.locator('.side.notes [data-action="compose-cancel"]').click();
+  await expect(page.locator('.side.notes .tnote')).toContainText('Saved note');
+  await expect(page.locator('.side.notes .tnote.is-unfinished')).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('Cancel after leaving puts back a legacy personal note and removes a reply the editor kept', async ({ page }) => {
+  const data = fixture();
+  data.feedback = [thread('talk')];
+  const errors = await mount(page, data, { openThreads: { first: true }, comments: [{ kind: 'file', id: fileId, nodeId: 'first-one', body: 'Legacy note', createdAt: 1 }] });
+  await openFile(page);
+  await page.locator('.file-notes [data-action="edit-note"]').click();
+  await page.locator('.nc-opt').filter({ hasText: 'Feedback' }).click();
+  await page.locator('.file-notes textarea[name="nc-body"]').fill('Now feedback');
+  await page.locator('.hero-sum').click();
+  await expect(page.locator('.tb-btn[data-action="toggle-notes"]')).toBeVisible();
+  await expect.poll(async () => (await storedOnServer(page, 'http://localhost/api/review-state?review=browser-review')).comments?.[0]?.unfinished).toBe(true);
+  await page.locator('.file-notes [data-action="compose-cancel"]').click();
+  await expect(page.locator('.file-notes .tnote')).toContainText('Legacy note');
+  await expect(page.locator('.file-notes .tnote')).toHaveClass(/mode-personal/);
+  await expect(page.locator('.file-notes .tnote.is-unfinished')).toHaveCount(0);
+  await page.locator('.stage [data-action="thread-reply"]').click();
+  await page.locator('.stage textarea[name="reply-body"]').fill('Second thoughts');
+  await page.locator('.hero-sum').click();
+  await expect.poll(async () => (await storedOnServer(page, 'http://localhost/api/review-state?review=browser-review')).replyDrafts?.length).toBe(1);
+  await page.locator('.stage [data-action="reply-cancel"]').click();
+  await expect(page.locator('.stage textarea[name="reply-body"]')).toHaveCount(0);
+  await expect(page.locator('.stage .tmsg-draft')).toHaveCount(0);
+  await showNotes(page);
+  await expect(page.locator('.notes-export')).toBeDisabled();
+  expect(errors).toEqual([]);
+});
+
+test('a line note kept when its editor is left keeps the file snapshot it was written against', async ({ page }) => {
+  const data = fixture(); await mount(page, data); await openFile(page);
+  await page.locator('.cinema-diff .lact').first().click();
+  await page.locator('.nc-opt').filter({ hasText: 'Feedback' }).click();
+  await page.locator('textarea[name="nc-body"]').fill('Check this line');
+  await saveAction(page, () => page.locator('.hero-sum').click(), (state) => state.comments?.[0]?.unfinished && state.comments[0].snapshot?.fileRevision === 'rev');
+  data.stages[0].baseRevision = 'c'.repeat(40); data.stages[0].headRevision = 'd'.repeat(40); data.stages[0].files[0].revision = 'rev-restacked';
+  await publish(page, data, 'restacked');
+  await page.locator('.cinema-diff textarea[name="nc-body"]').press('Control+Enter');
+  await showNotes(page);
+  const request = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/feedback/export');
+  await page.getByRole('button', { name: /Prepare feedback/ }).click();
+  expect((await request).postDataJSON().notes[0].snapshot.fileRevision).toBe('rev');
+});
+
+test('a file still uploading when another editor opens lands on the unfinished draft', async ({ page }) => {
+  const errors = await mount(page);
+  await openFile(page);
+  await page.locator('.file-notes .thread-add').click();
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/attachments?*', async (route) => { await pending; await route.fallback(); });
+  const uploadStarted = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/attachments');
+  await page.getByLabel('Attach files', { exact: true }).setInputFiles({ name: 'later.txt', mimeType: 'text/plain', buffer: Buffer.from('Later') });
+  await uploadStarted;
+  await page.locator('.stage [data-action="comment"][data-kind="stage"][data-id="first"]').first().click();
+  await expect(page.locator('.file-notes .tnote.is-unfinished')).toHaveCount(1);
+  release();
+  await expect(page.locator('.file-notes .tnote.is-unfinished')).toContainText('later.txt');
+  await page.locator('.stage [data-action="compose-cancel"]').click();
+  await reload(page);
+  await openFile(page);
+  await expect(page.locator('.file-notes .tnote.is-unfinished')).toContainText('later.txt');
+  expect(errors).toEqual([]);
+});
+
+test('a draft with a running upload cannot be reopened or cancelled until the file lands on it', async ({ page }) => {
+  const errors = await mount(page);
+  await openFile(page);
+  await page.locator('.file-notes .thread-add').click();
+  await page.locator('.file-notes textarea[name="nc-body"]').fill('With files');
+  await page.getByLabel('Attach files', { exact: true }).setInputFiles({ name: 'first.txt', mimeType: 'text/plain', buffer: Buffer.from('First') });
+  await expect(page.locator('.note-compose .attachment-name')).toHaveText('first.txt');
+  let release;
+  const pending = new Promise((resolve) => { release = resolve; });
+  await page.route('**/api/attachments?*', async (route) => { await pending; await route.fallback(); });
+  const uploadStarted = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/attachments');
+  await page.getByLabel('Attach files', { exact: true }).setInputFiles({ name: 'second.txt', mimeType: 'text/plain', buffer: Buffer.from('Second') });
+  await uploadStarted;
+  await expect(page.locator('.file-notes [data-action="compose-cancel"]')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.file-notes textarea[name="nc-body"]')).toHaveValue('With files');
+  await page.locator('.stage [data-action="comment"][data-kind="stage"][data-id="first"]').first().click();
+  const kept = page.locator('.file-notes .tnote.is-unfinished');
+  await expect(kept.locator('[data-action="edit-note"]')).toBeDisabled();
+  release();
+  await expect(kept).toContainText('second.txt');
+  await page.locator('.stage [data-action="compose-cancel"]').click();
+  await kept.locator('[data-action="edit-note"]').click();
+  await page.getByRole('button', { name: 'Remove first.txt', exact: true }).click();
+  await page.locator('.hero-sum').click();
+  await expect.poll(async () => (await storedOnServer(page, 'http://localhost/api/review-state?review=browser-review')).comments?.[0]?.attachments?.map((file) => file.filename)).toEqual(['second.txt']);
+  await page.locator('.file-notes [data-action="compose-cancel"]').click();
+  await expect(kept).toContainText('first.txt');
+  await expect(kept).toContainText('second.txt');
+  expect(errors).toEqual([]);
+});
+
 test('renamed file comments render under their original node and line anchors fall back to file level', async ({ page }) => {
   const data = fixture();
   data.stages[0].files[0].path = 'renamed.js';

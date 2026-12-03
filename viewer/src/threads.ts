@@ -219,8 +219,9 @@ export function heldThreadCopies(id: string): FeedbackThread[] {
   return [...shownThreadLists.values()].flat().filter((t) => t.id === id);
 }
 
+/** Saved feedback notes waiting to be sent; unfinished ones wait until saved. */
 export function pendingFeedback(): IndexedNote[] {
-  return indexedNotes().filter(({ c }) => c.mode === "feedback" && !c.exported);
+  return indexedNotes().filter(({ c }) => c.mode === "feedback" && !c.exported && !c.unfinished);
 }
 // Reviewer replies are held as revisable local drafts (like unsent feedback
 // notes) and only sent to the artifact when the reviewer prepares feedback.
@@ -230,8 +231,12 @@ export function pendingReplies(): ReplyDraft[] {
 export function repliesForThread(threadId: string): ReplyDraft[] {
   return pendingReplies().filter((r) => r.threadId === threadId);
 }
+/** Saved replies waiting to be sent; unfinished ones wait until saved. */
+export function sendableReplies(): ReplyDraft[] {
+  return pendingReplies().filter((r) => !r.unfinished);
+}
 export function pendingFeedbackCount(): number {
-  return pendingFeedback().length + pendingReplies().length;
+  return pendingFeedback().length + sendableReplies().length;
 }
 
 /** Renders again when a selection leaves a list it held. */

@@ -4,7 +4,7 @@ import type { ComposeDraft, FeedbackTargetKind, FeedbackThread } from "../../scr
 import { sendingDrafts } from "./agent";
 import { attachmentEditorModel, attachmentModels, uploadOps } from "./attachments";
 import { data } from "./context";
-import { compose, draftSnapshots, replyAttachments, replyDraft, replyEditId, replyTo } from "./editor";
+import { compose, draftSnapshots, isNewComposer, replyAttachments, replyDraft, replyEditId, replyKeptNew, replyTo, uploading } from "./editor";
 import { currentFileEntry, fileBaseRevision, fileById, fileByPreviousId, fileKey, insightByKey, insightKey, parseLineId, requirements, stageById, stageOf } from "./lookups";
 import { state } from "./state";
 import { artifactThreadsForElement, elementNodeId, heldThreads, localVisibleForElement, matchesNodeContext, noteFileEntry, noteNodeId, renamedLineNote, repliesForThread, threadBusy, threadCollapsed, threadError, threadLineId, threadListKey, threadNote, threadStateKey } from "./threads";
@@ -191,12 +191,12 @@ export function threadModel(t: FeedbackThread, withLabel?: boolean): ThreadView 
     // A removed stage's thread shows no form, so its drafts stay listed and
     // can only be removed.
     drafts: repliesForThread(t.id).filter((r) => removed || r.id !== replyEditId)
-      .map((r) => ({ id: r.id, body: r.body, attachments: attachmentModels(r.attachments), sending: sendingDrafts.has(r.id), editable: !removed })),
+      .map((r) => ({ id: r.id, body: r.body, attachments: attachmentModels(r.attachments), sending: sendingDrafts.has(r.id), editable: !removed, unfinished: Boolean(r.unfinished), uploading: uploading(r.attachments) })),
     actionable: !removed && (t.status === "open" || t.status === "resolved"),
     ...(removed ? { removedStage: removed.title } : {}),
     replying: !removed && replyTo === t.id,
     reply: !removed && replyTo === t.id && Boolean(withLabel) === state.notesOpen
-      ? { draft: replyDraft, editing: replyEditId != null, attachments: attachmentEditorModel(replyAttachments), saveDisabled: uploadOps.size > 0 }
+      ? { draft: replyDraft, editing: replyEditId != null && !replyKeptNew(), attachments: attachmentEditorModel(replyAttachments), saveDisabled: uploadOps.size > 0, cancelDisabled: uploading(replyAttachments) }
       : null,
   };
 }
@@ -212,10 +212,12 @@ export function localNoteId(note: Note): string {
 export function localNoteEntry({ c, i }: IndexedNote, withLabel = false): ThreadEntryView {
   // Keyed by the note itself, so a deleted note's row is removed rather than reused for another.
   const key = `n:${localNoteId(c)}`;
-  if (compose && compose.editIndex === i && withLabel === state.notesOpen) return { type: "composer", key, composer: composerModel(compose) };
+  // A new note's composer stays where it was opened, also once it kept its text in the note.
+  if (compose && compose.editIndex === i && !isNewComposer(compose) && withLabel === state.notesOpen) return { type: "composer", key, composer: composerModel(compose) };
   const ref = localNoteRef(c);
   return { type: "note", key, note: {
     index: i, id: localNoteId(c), mode: c.mode === "feedback" ? "feedback" : "personal", sent: Boolean(c.exported), sending: sendingDrafts.has(c),
+    unfinished: Boolean(c.unfinished && !c.exported), uploading: uploading(c.attachments),
     label: withLabel || renamedLineNote(c) ? noteTargetLabel(c) : null,
     jump: withLabel && ref ? jumpModel(ref) : null,
     missing: withLabel && !ref ? "Original target or step unavailable. This note is kept in the global list."
@@ -238,18 +240,20 @@ export function uniqueKeys<T extends { key: string }>(entries: T[]): T[] {
 }
 // An element's threads, then its local notes.
 export function threadListEntries(threads: FeedbackThread[], locals: IndexedNote[]): ThreadEntryView[] {
-  return uniqueKeys([...threads.map((t) => threadEntry(t)), ...locals.map((local) => localNoteEntry(local))]);
+  const composing = compose && isNewComposer(compose) ? compose.editIndex : null;
+  return uniqueKeys([...threads.map((t) => threadEntry(t)), ...locals.filter(({ i }) => i !== composing).map((local) => localNoteEntry(local))]);
 }
 
 export function composerModel(ctx: ComposeDraft): ComposerView {
   return { mode: !data.remote && ctx.mode === "feedback" ? "feedback" : "personal", remote: Boolean(data.remote), body: ctx.body || "",
-    attachments: attachmentEditorModel(ctx.attachments ||= []), editing: ctx.editIndex != null, saveDisabled: uploadOps.size > 0 };
+    attachments: attachmentEditorModel(ctx.attachments ||= []), editing: ctx.editIndex != null && !ctx.restore?.created, saveDisabled: uploadOps.size > 0,
+    cancelDisabled: uploading(ctx.attachments) };
 }
 // The notes on a stage, step or evidence, while they are shown.
 export function inlineThreadModel(id: string, kind: FeedbackTargetKind, stageId?: string): ThreadListView | null {
   const composingNew = compose && compose.kind === kind && compose.id === id &&
     (kind !== "node" || compose.stageId === stageId) &&
-    matchesNodeContext(compose, elementNodeId(kind, id)) && compose.editIndex == null;
+    matchesNodeContext(compose, elementNodeId(kind, id)) && isNewComposer(compose);
   if (!state.openThreads[threadStateKey(kind, id, stageId)] && !composingNew) return null;
   const listKey = threadListKey(kind, stageId || "", id);
   const latest = artifactThreadsForElement(kind, id, stageId);
@@ -264,7 +268,7 @@ export function inlineThreadModel(id: string, kind: FeedbackTargetKind, stageId?
 // the line's gutter bubble is toggled open, so notes never crowd the code.
 export function lineThreadContent(lineId: string): { arts: FeedbackThread[]; locals: IndexedNote[]; composingNew: boolean } | null {
   const composingNew = Boolean(
-    compose && compose.kind === "line" && compose.id === lineId && matchesNodeContext(compose, elementNodeId("line", lineId)) && compose.editIndex == null);
+    compose && compose.kind === "line" && compose.id === lineId && matchesNodeContext(compose, elementNodeId("line", lineId)) && isNewComposer(compose));
   if (!state.openLineThreads[lineId] && !composingNew) return null;
   const key = lineListKey(lineId);
   const latest = artifactThreadsForElement("line", lineId);
