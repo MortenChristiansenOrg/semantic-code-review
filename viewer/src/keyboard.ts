@@ -1,6 +1,6 @@
 // The page's keyboard shortcuts.
 import { clearFileDropTarget } from "./attachments";
-import { closeReply, compose, replyTo, setCompose } from "./editor";
+import { cancelCompose, cancelReply, compose, replyTo } from "./editor";
 import { toggleThreadCollapse } from "./feedback-actions";
 import { openFileSearch } from "./file-search-dialog";
 import { closeCinema, toggleCinema } from "./navigation";
@@ -37,8 +37,8 @@ export function installKeyboard(): void {
       if (h instanceof HTMLElement && h.dataset.id !== undefined && !e.target.closest("button, a")) { e.preventDefault(); toggleThreadCollapse(h.dataset.id, h); return; }
     }
     if (e.key === "Escape") {
-      if (compose) { setCompose(null); persist(); render(); return; }
-      if (replyTo) { closeReply(); persist(); render(); return; }
+      if (compose) { cancelCompose(); persist(); render(); return; }
+      if (replyTo) { cancelReply(); persist(); render(); return; }
       if (state.coverageOpen || state.notesOpen) { state.coverageOpen = false; state.notesOpen = false; persist(); render(); return; }
       if (Object.keys(state.activeFiles).length) { closeCinema(); return; }
     }

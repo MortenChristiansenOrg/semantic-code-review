@@ -422,7 +422,10 @@ The viewer trusts other software serving on the machine's loopback address
 ## 7. Send feedback
 
 In **Review queue**, add notes containing change instructions or questions.
-Notes remain editable browser-local drafts until sent. Sending creates open
+Notes remain editable browser-local drafts until sent. A note or reply editor
+you leave without saving keeps its text as an **Unfinished** draft in the notes;
+it is not sent until you edit and save it, and **Cancel** discards what you
+typed since opening it. Sending creates open
 threads and records the responsible stage head. After a restack or correction,
 a line thread stays on the line it was written about, also when that line's
 number moved. Once that line changed or left the diff, the thread is shown with

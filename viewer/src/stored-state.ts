@@ -2,7 +2,7 @@
 // wrote, so each value is checked against the shape the page writes, or the
 // shape an older viewer wrote, before the page uses it.
 import type {
-  ApprovalRecord, Attachment, ComposeDraft, DraftSnapshot, EditorState, InsightReviewRecord, LegacyDraftNote, ReplyDraft, StoredReviewState,
+  ApprovalRecord, Attachment, ComposeDraft, DraftRestore, DraftSnapshot, EditorState, InsightReviewRecord, LegacyDraftNote, ReplyDraft, StoredReviewState,
 } from "../../scripts/src/shared/viewer-protocol";
 import { arrayOf, isBoolean, isNumber, isRecord, isString, oneOf, optional } from "./narrow";
 import type { Note, ViewerState } from "./types";
@@ -29,7 +29,8 @@ function isNote(value: unknown): value is LegacyDraftNote {
   return isRecord(value) && isNoteKind(value.kind) && isString(value.id) && optional(isString)(value.body) &&
     optional(isNoteMode)(value.mode) && optional(isAttachments)(value.attachments) && optional(isNumber)(value.createdAt) &&
     optional(isNumber)(value.at) && optional(isString)(value.stageId) && optional(isString)(value.nodeId) &&
-    optional(isSnapshot)(value.snapshot) && optional(isBoolean)(value.exported) && optional(isString)(value.threadId);
+    optional(isSnapshot)(value.snapshot) && optional(isBoolean)(value.exported) && optional(isString)(value.threadId) &&
+    optional(isBoolean)(value.unfinished);
 }
 
 /** A saved note the page cannot use, such as one the first viewer wrote for a
@@ -45,7 +46,7 @@ export const isUsableNote = (note: Note | UnusableNote): note is Note => !(note 
 /** A saved reply draft; older viewers saved them without attachments. */
 function replyDraft(value: unknown): ReplyDraft | undefined {
   if (!isRecord(value) || !isString(value.id) || !isString(value.threadId) || !isString(value.body) ||
-    !optional(isAttachments)(value.attachments) || !isNumber(value.createdAt)) return undefined;
+    !optional(isAttachments)(value.attachments) || !isNumber(value.createdAt) || !optional(isBoolean)(value.unfinished)) return undefined;
   const { id, threadId, body, attachments, createdAt } = value;
   return { ...value, id, threadId, body, attachments: attachments ?? [], createdAt };
 }
@@ -61,6 +62,15 @@ function isInsightReview(value: unknown): value is InsightReviewRecord {
   return isRecord(value) && isString(value.fingerprint) && isNumber(value.at);
 }
 
+/** What Cancel puts back in a draft an open editor kept its text in. */
+function draftRestore(value: unknown): DraftRestore | undefined {
+  if (!isRecord(value)) return undefined;
+  if (value.created === true) return { created: true };
+  const { body, mode, attachments, unfinished } = value;
+  if (!isString(body) || !optional(isNoteMode)(mode) || !isAttachments(attachments) || !optional(isBoolean)(unfinished)) return undefined;
+  return { body, ...(mode === undefined ? {} : { mode }), attachments, ...(unfinished ? { unfinished } : {}) };
+}
+
 /** A composer saved by any viewer; fields an older one did not save take their defaults. */
 function composeDraft(value: unknown): ComposeDraft | null | undefined {
   if (!isRecord(value) || !isNoteKind(value.kind) || !isString(value.id) || !optional(isString)(value.stageId) ||
@@ -68,10 +78,13 @@ function composeDraft(value: unknown): ComposeDraft | null | undefined {
     !optional(isNoteMode)(value.mode) || !optional(isString)(value.body) || !optional(isBoolean)(value.dirty) ||
     !optional(isAttachments)(value.attachments) || !optional(isSnapshot)(value.snapshot)) return undefined;
   const { kind, id, stageId, nodeId, editIndex, mode, body, dirty, attachments, snapshot } = value;
+  // Without the note it kept its text in, the composer has nothing to put back.
+  const restore = isNumber(editIndex) ? draftRestore(value.restore) : undefined;
   return {
     kind, id, ...(stageId === undefined ? {} : { stageId }), ...(nodeId === undefined ? {} : { nodeId }),
     editIndex: editIndex ?? null, mode: mode ?? "personal", body: body ?? "", dirty: dirty ?? false,
     ...(attachments === undefined ? {} : { attachments }), ...(snapshot === undefined ? {} : { snapshot }),
+    ...(restore === undefined ? {} : { restore }),
   };
 }
 
@@ -79,12 +92,15 @@ function composeDraft(value: unknown): ComposeDraft | null | undefined {
 function editorState(value: unknown): EditorState | undefined {
   if (!isRecord(value)) return undefined;
   const compose = value.compose === null ? null : composeDraft(value.compose);
+  const replyEditId = isNullableString(value.replyEditId) ? value.replyEditId : null;
+  const replyRestore = replyEditId === null ? undefined : draftRestore(value.replyRestore);
   return {
     compose: compose ?? null,
     replyTo: isNullableString(value.replyTo) ? value.replyTo : null,
     replyDraft: isString(value.replyDraft) ? value.replyDraft : "",
-    replyEditId: isNullableString(value.replyEditId) ? value.replyEditId : null,
+    replyEditId,
     replyAttachments: isAttachments(value.replyAttachments) ? value.replyAttachments : [],
+    ...(replyRestore === undefined ? {} : { replyRestore }),
   };
 }
 

@@ -1,7 +1,7 @@
 // The open editors: the note composer and the reply being written, with the
 // revisions each draft was written against.
-import type { Attachment, ComposeDraft, DraftSnapshot, NoteKind } from "../../scripts/src/shared/viewer-protocol";
-import { autoSendFeedback } from "./agent";
+import type { Attachment, ComposeDraft, DraftNote, DraftRestore, DraftSnapshot, NoteKind, NoteMode } from "../../scripts/src/shared/viewer-protocol";
+import { autoSendFeedback, sendingDrafts } from "./agent";
 import { app, data } from "./context";
 import { activeFileNodeId, artifactThreadById, fileBaseRevision, fileById, fileOf, parseInsightKey, parseLineId, stageOf } from "./lookups";
 import { setPendingHighlight } from "./navigation";
@@ -40,6 +40,8 @@ export let replyAttachments: Attachment[] = [];
 export let replyDraft = "";             // unsent text of the open reply, kept across re-renders
 export let replyEditId: string | null = null;          // id of the pending reply draft being edited (if any)
 export let replyDirty = false;
+/** Set once the open reply kept its text in the reply draft `replyEditId`. */
+let replyRestore: DraftRestore | null = null;
 /** Restores the editors saved with the review state. */
 export function initEditor(): void {
   compose = state.editor?.compose || null;
@@ -47,18 +49,111 @@ export function initEditor(): void {
   replyAttachments = state.editor?.replyAttachments || [];
   replyDraft = state.editor?.replyDraft || "";
   replyEditId = state.editor?.replyEditId || null;
+  replyRestore = state.editor?.replyRestore || null;
 }
 export function setCompose(next: ComposeDraft | null): void { compose = next; }
 /** Opens the reply editor of a thread, or closes it when `threadId` is null. */
 export function setReply(threadId: string | null, draft = "", attachments: Attachment[] = [], editId: string | null = null): void {
-  replyTo = threadId; replyDraft = draft; replyAttachments = attachments; replyEditId = editId; replyDirty = false;
+  replyTo = threadId; replyDraft = draft; replyAttachments = attachments; replyEditId = editId; replyDirty = false; replyRestore = null;
 }
 export function closeReply(): void { setReply(null); }
+/** The open reply kept its text in a reply draft it added, so saving it adds a reply. */
+export const replyKeptNew = (): boolean => replyRestore?.created === true;
+
+/** A new note with the composer's target. */
+export function composedNote(draft: ComposeDraft, body: string, mode: NoteMode): DraftNote {
+  const note: DraftNote = { kind: draft.kind, id: draft.id, body, mode, attachments: structuredClone(draft.attachments || []), createdAt: Date.now() };
+  if (draft.stageId) note.stageId = draft.stageId;
+  if (draft.nodeId) note.nodeId = draft.nodeId;
+  const snapshot = draftSnapshots.get(draft);
+  if (snapshot) draftSnapshots.set(note, snapshot); else rememberDraftSnapshot(note);
+  return note;
+}
+
+const attachmentIds = (attachments: readonly Attachment[] | undefined): string => (attachments || []).map((file) => file.id).join("\n");
+const hasContent = (body: string, attachments: readonly Attachment[] | undefined): boolean => Boolean(body.trim() || attachments?.length);
+
+// Keeps the composer's text in its note, adding an unfinished one for a new note.
+function keepComposer(): boolean {
+  if (!compose) return false;
+  const mode: NoteMode = data.remote ? "personal" : compose.mode;
+  const attachments = compose.attachments || [];
+  if (compose.editIndex == null) {
+    if (!hasContent(compose.body, attachments)) return false;
+    state.comments.push({ ...composedNote(compose, compose.body, mode), unfinished: true });
+    compose.editIndex = state.comments.length - 1;
+    compose.restore = { created: true };
+    return true;
+  }
+  const note = noteAt(compose.editIndex);
+  if (!note || note.exported || sendingDrafts.has(note)) return false;
+  if ((note.body ?? "") === compose.body && (note.mode || "personal") === mode && attachmentIds(note.attachments) === attachmentIds(attachments)) return false;
+  compose.restore ??= { body: note.body ?? "", ...(note.mode ? { mode: note.mode } : {}), attachments: structuredClone(note.attachments || []),
+    ...(note.unfinished ? { unfinished: true } : {}) };
+  note.body = compose.body; note.mode = mode; note.attachments = structuredClone(attachments); note.unfinished = true;
+  return true;
+}
+
+// Keeps the reply's text in its reply draft, adding an unfinished one for a new reply.
+function keepReply(): boolean {
+  if (!replyTo || !artifactThreadById(replyTo)) return false;
+  if (!Array.isArray(state.replyDrafts)) state.replyDrafts = [];
+  if (replyEditId == null) {
+    if (!hasContent(replyDraft, replyAttachments)) return false;
+    replyEditId = newReplyId();
+    state.replyDrafts.push({ id: replyEditId, threadId: replyTo, body: replyDraft, attachments: structuredClone(replyAttachments), createdAt: Date.now(), unfinished: true });
+    replyRestore = { created: true };
+    return true;
+  }
+  const draft = state.replyDrafts.find((r) => r.id === replyEditId);
+  if (!draft || sendingDrafts.has(draft.id)) return false;
+  if (draft.body === replyDraft && attachmentIds(draft.attachments) === attachmentIds(replyAttachments)) return false;
+  replyRestore ??= { body: draft.body, attachments: structuredClone(draft.attachments || []), ...(draft.unfinished ? { unfinished: true } : {}) };
+  draft.body = replyDraft; draft.attachments = structuredClone(replyAttachments); draft.unfinished = true;
+  return true;
+}
+
+/** Keeps the text of the open editors in saved drafts, marked unfinished, so
+ * leaving an editor or opening another never loses it. Returns whether a
+ * draft changed; the caller saves the state. */
+export function keepEditorText(): boolean {
+  const kept = keepComposer();
+  return keepReply() || kept;
+}
+
+/** Closes the note composer. A note it kept its text in gets back what it held
+ * before, or is removed when the composer added it. */
+export function cancelCompose(): void {
+  const restore = compose?.restore, index = compose?.editIndex;
+  const note = index == null ? undefined : noteAt(index);
+  compose = null;
+  if (!restore || index == null || !note || note.exported || sendingDrafts.has(note)) return;
+  if (restore.created) { state.comments.splice(index, 1); return; }
+  note.body = restore.body; note.attachments = structuredClone(restore.attachments);
+  if (restore.mode) note.mode = restore.mode;
+  if (restore.unfinished) note.unfinished = true; else delete note.unfinished;
+}
+
+/** Closes the reply editor. A reply draft it kept its text in gets back what it
+ * held before, or is removed when the editor added it. */
+export function cancelReply(): void {
+  const restore = replyRestore, id = replyEditId;
+  closeReply();
+  const drafts = Array.isArray(state.replyDrafts) ? state.replyDrafts : [];
+  const draft = drafts.find((r) => r.id === id);
+  if (!restore || !draft || sendingDrafts.has(draft.id)) return;
+  if (restore.created) { state.replyDrafts = drafts.filter((r) => r !== draft); return; }
+  draft.body = restore.body; draft.attachments = structuredClone(restore.attachments);
+  if (restore.unfinished) draft.unfinished = true; else delete draft.unfinished;
+}
+
+const newReplyId = (): string => `rd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 /** Records text typed into the open reply. */
 export function setReplyDraft(text: string): void { replyDraft = text; replyDirty = true; }
 
 export function captureEditor(): void {
-  state.editor = { compose, replyTo, replyDraft, replyEditId, replyAttachments: replyTo ? replyAttachments : [] };
+  state.editor = { compose, replyTo, replyDraft, replyEditId, replyAttachments: replyTo ? replyAttachments : [],
+    ...(replyTo && replyRestore ? { replyRestore } : {}) };
   for (const note of [...usableNotes(), compose].filter((item) => item !== null)) {
     const snapshot = draftSnapshots.get(note);
     if (snapshot) note.snapshot = snapshot;
@@ -74,9 +169,9 @@ export function saveReplyDraft(threadId: string, body: string): void {
   let savedId = replyEditId;
   if (replyEditId != null) {
     const draft = state.replyDrafts.find((r) => r.id === replyEditId);
-    if (draft) { draft.body = body; draft.attachments = structuredClone(replyAttachments); }
+    if (draft) { draft.body = body; draft.attachments = structuredClone(replyAttachments); delete draft.unfinished; }
   } else {
-    savedId = `rd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
+    savedId = newReplyId();
     state.replyDrafts.push({
       id: savedId,
       threadId,
@@ -89,16 +184,18 @@ export function saveReplyDraft(threadId: string, body: string): void {
   replyDraft = ""; replyAttachments = [];
   replyEditId = null;
   replyDirty = false;
+  replyRestore = null;
   persist();
   render();
   autoSendFeedback({ reply: savedId });
 }
 
 export function openComment(kind: NoteKind, id: string, stageId?: string): void {
+  keepEditorText();
   const target: { kind: NoteKind; id: string; nodeId?: string | null; stageId?: string } = { kind, id };
   if (kind === "file" || kind === "line") target.nodeId = elementNodeId(kind, id);
   if (kind === "node" && stageId) target.stageId = stageId;
-  replyTo = null; replyEditId = null; replyDraft = ""; replyAttachments = []; replyDirty = false;
+  closeReply();
   compose = {
     ...target,
     editIndex: null,
@@ -125,7 +222,8 @@ export function openComment(kind: NoteKind, id: string, stageId?: string): void 
 export function openNoteEdit(index: number): void {
   const c = noteAt(index);
   if (!c || c.exported) return;
-  replyTo = null; replyEditId = null; replyDraft = ""; replyAttachments = []; replyDirty = false;
+  keepEditorText();
+  closeReply();
   compose = {
     kind: c.kind,
     id: c.id,

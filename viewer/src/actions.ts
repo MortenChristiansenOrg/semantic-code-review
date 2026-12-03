@@ -5,7 +5,7 @@ import { editorAttachments } from "./attachments";
 import { app } from "./context";
 import { openCodeInsight, openEvidence } from "./dialogs";
 import { approvalBaseIncluded, approvalComparisons, comparisonKey, ensureFileDiff, loadApprovalComparison, markdownPreviews, markdownUrl, sinceApprovalEnabled } from "./diffs";
-import { closeReply, compose, focusComposer, openComment, openNoteEdit, replyEditId, replyTo, setCompose, setReply } from "./editor";
+import { cancelCompose, cancelReply, closeReply, compose, focusComposer, keepEditorText, openComment, openNoteEdit, replyEditId, replyTo, setCompose, setReply } from "./editor";
 import { exportFeedback, threadAction, toggleThreadCollapse } from "./feedback-actions";
 import { openFileSearch } from "./file-search-dialog";
 import { fileCodeInsights, insightFingerprint, insightReviewState } from "./insights";
@@ -233,30 +233,32 @@ export function installActions(): void {
       const index = attachments?.findIndex((file) => file.id === btn.dataset.id) ?? -1;
       if (attachments && index >= 0) { attachments.splice(index, 1); persist(); render(); }
     } else if (a === "compose-cancel") {
-      setCompose(null); persist(); render();
+      cancelCompose(); persist(); render();
     } else if (a === "jump-to") {
       const kind = btn.dataset.kind;
       if (isFeedbackTargetKind(kind) && btn.dataset.id !== undefined) jumpToElement(kind, btn.dataset.id, btn.dataset.stage, btn.dataset.nodeId);
     } else if (a === "thread-reply") {
+      keepEditorText();
       setCompose(null);
       setReply(btn.dataset.id ?? null);
       const op = replyTo === null ? undefined : threadOps[replyTo];
       if (op) op.error = "";
-      render(); focusComposer();
+      persist(); render(); focusComposer();
     } else if (a === "reply-edit") {
       if (btn.dataset.replyId === undefined || sendingDrafts.has(btn.dataset.replyId)) return;
-      setCompose(null);
       const draft = pendingReplies().find((r) => r.id === btn.dataset.replyId);
       if (!draft) return;
+      keepEditorText();
+      setCompose(null);
       setReply(btn.dataset.id ?? null, draft.body, structuredClone(draft.attachments || []), draft.id);
-      render(); focusComposer();
+      persist(); render(); focusComposer();
     } else if (a === "reply-del") {
       if (btn.dataset.replyId === undefined || sendingDrafts.has(btn.dataset.replyId)) return;
       state.replyDrafts = pendingReplies().filter((r) => r.id !== btn.dataset.replyId);
       if (replyEditId === btn.dataset.replyId) closeReply();
       persist(); render();
     } else if (a === "reply-cancel") {
-      closeReply(); persist(); render();
+      cancelReply(); persist(); render();
     } else if (a === "thread-resolve") {
       if (btn.dataset.id !== undefined) threadAction(btn.dataset.id, "resolve");
     } else if (a === "thread-reopen") {

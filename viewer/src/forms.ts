@@ -1,8 +1,8 @@
 // The page's forms: editor text, note and reply drafts, and agent answers.
-import type { DraftNote, NoteMode } from "../../scripts/src/shared/viewer-protocol";
+import type { NoteMode } from "../../scripts/src/shared/viewer-protocol";
 import { agentAnswers, answerAgent, autoSendFeedback, sendingDrafts, setAutoSendPreferred } from "./agent";
 import { uploadOps } from "./attachments";
-import { compose, draftSnapshots, rememberDraftSnapshot, replyAttachments, saveReplyDraft, setCompose, setReplyDraft } from "./editor";
+import { compose, composedNote, keepEditorText, replyAttachments, saveReplyDraft, setCompose, setReplyDraft } from "./editor";
 import { render } from "./render";
 import { persist, state } from "./state";
 import { isNoteMode } from "./stored-state";
@@ -12,8 +12,37 @@ import type { Note } from "./types";
 
 // Keep unsent editor text in state for persistence and live updates.
 
+let pointerDown = false;
+let renderAfterPointer = false;
+// Rendering while a button is pressed could move it before the press ends, and
+// the click would be lost, so a render the pointer would interrupt waits for it.
+function renderWhenReleased(): void {
+  if (!pointerDown) { render(); return; }
+  renderAfterPointer = true;
+}
+function releasePointer(): void {
+  pointerDown = false;
+  if (!renderAfterPointer) return;
+  renderAfterPointer = false;
+  // After the click the press makes, which may render on its own.
+  setTimeout(render);
+}
+
 /** Keeps editor text in state and saves submitted notes, replies and answers. */
 export function installForms(): void {
+  document.addEventListener("pointerdown", () => { pointerDown = true; }, true);
+  document.addEventListener("pointerup", releasePointer, true);
+  document.addEventListener("pointercancel", releasePointer, true);
+  // Leaving a note or reply editor keeps its text as an unfinished draft in the notes.
+  document.addEventListener("focusout", (e) => {
+    const form = e.target instanceof Element ? e.target.closest("form[data-note-form], form[data-reply-form]") : null;
+    if (!form || (e.relatedTarget instanceof Node && form.contains(e.relatedTarget))) return;
+    // Switching to another window or tab leaves focus in the form, so wait to see where it went.
+    setTimeout(() => {
+      if (form.isConnected && form.contains(document.activeElement)) return;
+      if (keepEditorText()) { persist(); renderWhenReleased(); }
+    });
+  });
   document.addEventListener("input", (e) => {
     const t = e.target;
     // Every field below is a textarea.
@@ -61,13 +90,11 @@ export function installForms(): void {
       if (compose) {
         if (compose.editIndex != null) {
           const c = noteAt(compose.editIndex);
-          if (c && !c.exported && !sendingDrafts.has(c)) { c.body = body; c.mode = mode; c.attachments = structuredClone(compose.attachments || []); saved = c; }
+          if (c && !c.exported && !sendingDrafts.has(c)) {
+            c.body = body; c.mode = mode; c.attachments = structuredClone(compose.attachments || []); delete c.unfinished; saved = c;
+          }
         } else {
-          const note: DraftNote = { kind: compose.kind, id: compose.id, body, mode, attachments: structuredClone(compose.attachments || []), createdAt: Date.now() };
-          if (compose.stageId) note.stageId = compose.stageId;
-          if (compose.nodeId) note.nodeId = compose.nodeId;
-          const snapshot = draftSnapshots.get(compose);
-          if (snapshot) draftSnapshots.set(note, snapshot); else rememberDraftSnapshot(note);
+          const note = composedNote(compose, body, mode);
           state.comments.push(note);
           saved = note;
         }

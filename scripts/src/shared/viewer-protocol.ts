@@ -486,6 +486,8 @@ export interface DraftNote {
   /** Set once a feedback draft was sent; sent notes are immutable. */
   exported?: boolean;
   threadId?: string;
+  /** Kept from an editor the reviewer left without saving; never sent until saved. */
+  unfinished?: boolean;
 }
 
 /** `ReviewState.replyDrafts` element: an unsent reply to a feedback thread. */
@@ -497,7 +499,16 @@ export interface ReplyDraft {
   attachments: Attachment[];
   /** Epoch milliseconds. */
   createdAt: number;
+  /** Kept from an editor the reviewer left without saving; never sent until saved. */
+  unfinished?: boolean;
 }
+
+/** What Cancel puts back after an open editor kept its text in a saved draft:
+ * `created` removes the draft it added, otherwise the draft gets back what it
+ * held before. */
+export type DraftRestore =
+  | { created: true }
+  | { created?: false; body: string; mode?: NoteMode; attachments: Attachment[]; unfinished?: boolean };
 
 /** The open note composer. */
 export interface ComposeDraft {
@@ -512,6 +523,8 @@ export interface ComposeDraft {
   dirty: boolean;
   attachments?: Attachment[];
   snapshot?: DraftSnapshot;
+  /** Set once the composer kept its text in the note at `editIndex`. */
+  restore?: DraftRestore;
 }
 
 /** Unsent editor contents, restored on reload. */
@@ -523,6 +536,8 @@ export interface EditorState {
   /** The reply draft being edited. */
   replyEditId: string | null;
   replyAttachments: Attachment[];
+  /** Set once the reply editor kept its text in the reply draft `replyEditId`. */
+  replyRestore?: DraftRestore;
 }
 
 /** A draft note saved by an older viewer: `at` instead of `createdAt`, no `mode`,

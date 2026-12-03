@@ -39,6 +39,8 @@ export interface ReplyDraftView {
   sending: boolean;
   /** The draft can be revised; false on a read-only thread, where it can only be removed. */
   editable: boolean;
+  /** Kept from an editor left without saving; it is not sent until saved. */
+  unfinished: boolean;
 }
 
 export interface ReplyFormView {
@@ -93,6 +95,8 @@ export interface LocalNoteView {
   mode: "personal" | "feedback";
   sent: boolean;
   sending: boolean;
+  /** Kept from an editor left without saving; it is not sent until saved. */
+  unfinished: boolean;
   /** The target's name; absent where the surrounding element names it. */
   label: { text: string; title: string } | null;
   jump: JumpView | null;
@@ -188,9 +192,13 @@ function message(view: ThreadMessageView): TemplateResult {
         </div>`;
 }
 
+const UNFINISHED = "Kept when you left the editor without saving. Edit and save it to send it.";
+const UNFINISHED_NOTE = "Kept when you left the editor without saving. Edit and save it to finish it.";
+
 function replyDraft(threadId: string, draft: ReplyDraftView): TemplateResult {
-  return html`<div class="tmsg tmsg-user tmsg-draft" data-reply-id=${draft.id}>
-          <div class="tmsg-h"><span class="tmsg-who">You</span><span class="tmsg-draft-tag">${draft.sending ? "Sending…" : "Draft"}</span>
+  return html`<div class="tmsg tmsg-user tmsg-draft ${draft.unfinished ? "is-unfinished" : ""}" data-reply-id=${draft.id}>
+          <div class="tmsg-h"><span class="tmsg-who">You</span>${draft.sending ? html`<span class="tmsg-draft-tag">Sending…</span>`
+            : draft.unfinished ? html`<span class="tmsg-draft-tag" data-tooltip=${UNFINISHED}>Unfinished</span>` : html`<span class="tmsg-draft-tag">Draft</span>`}
             ${draft.sending ? nothing : html`<span class="tmsg-act">
               ${draft.editable ? html`<button data-action="reply-edit" data-id=${threadId} data-reply-id=${draft.id} type="button">Edit</button>` : nothing}
               <button class="tmsg-del" data-action="reply-del" data-reply-id=${draft.id} type="button" aria-label="Delete draft reply">×</button>
@@ -257,10 +265,11 @@ function noteLabel(label: { text: string; title: string }): TemplateResult {
  * for its thread to load is read-only. */
 export function localNoteView(note: LocalNoteView): TemplateResult {
   const feedback = note.mode === "feedback";
-  return html`<article class="tthread tnote mode-${note.mode} ${note.sent ? "is-sent" : "is-draft"}">
+  return html`<article class="tthread tnote mode-${note.mode} ${note.sent ? "is-sent" : "is-draft"} ${note.unfinished ? "is-unfinished" : ""}">
         <div class="tthread-h tnote-h">
           <span class="tnote-mode">${feedback ? "Feedback" : "Personal"}</span>
-          ${feedback ? html`<span class="tnote-state">${note.sent ? "Sent" : note.sending ? "Sending…" : "Draft"}</span>` : nothing}
+          ${note.unfinished && !note.sending ? html`<span class="tnote-state" data-tooltip=${feedback ? UNFINISHED : UNFINISHED_NOTE}>Unfinished</span>`
+            : feedback ? html`<span class="tnote-state">${note.sent ? "Sent" : note.sending ? "Sending…" : "Draft"}</span>` : nothing}
           ${note.label ? noteLabel(note.label) : nothing}${note.jump ? jumpButton(note.jump, "Show note target") : nothing}
         </div>
         ${note.missing ? html`<p class="tthread-stale">${note.missing}</p>` : nothing}
