@@ -1,6 +1,6 @@
 // The open editors: the note composer and the reply being written, with the
 // revisions each draft was written against.
-import type { Attachment, ComposeDraft, DraftNote, DraftRestore, DraftSnapshot, NoteKind, NoteMode, ReplyDraft } from "../../scripts/src/shared/viewer-protocol";
+import type { Attachment, ComposeDraft, DraftNote, DraftRestore, DraftSnapshot, NoteKind, NoteMode } from "../../scripts/src/shared/viewer-protocol";
 import { autoSendFeedback, sendingDrafts } from "./agent";
 import { uploadStatus } from "./attachments";
 import { app, data } from "./context";
@@ -58,14 +58,6 @@ export function setReply(threadId: string | null, draft = "", attachments: Attac
   replyTo = threadId; replyDraft = draft; replyAttachments = attachments; replyEditId = editId; replyDirty = false; replyRestore = null;
 }
 export function closeReply(): void { setReply(null); }
-/** Opens the reply editor on a saved reply draft. */
-export function editReply(threadId: string, draft: ReplyDraft): void {
-  // A running upload adds its file to the draft's own array, so the editor shares
-  // it, and Cancel puts back what the draft held, as edits reach it at once.
-  const shared = uploading(draft.attachments);
-  setReply(threadId, draft.body, shared ? draft.attachments : structuredClone(draft.attachments || []), draft.id);
-  if (shared) replyRestore = { body: draft.body, attachments: structuredClone(draft.attachments), ...(draft.unfinished ? { unfinished: true } : {}) };
-}
 /** The open reply kept its text in a reply draft it added, so saving it adds a reply. */
 export const replyKeptNew = (): boolean => replyRestore?.created === true;
 
@@ -80,8 +72,10 @@ export function composedNote(draft: ComposeDraft, body: string, mode: NoteMode):
 }
 
 const attachmentIds = (attachments: readonly Attachment[] | undefined): string => (attachments || []).map((file) => file.id).join("\n");
-/** An upload into these attachments is still running; it adds its file to this array. */
-const uploading = (attachments: Attachment[] | undefined): boolean => Boolean(attachments && uploadStatus.get(attachments)?.busy);
+/** An upload into these attachments is still running; it adds its file to this array.
+ * Such a draft cannot be reopened, nor its editor cancelled, until it ends, so
+ * the file goes where the upload started. */
+export const uploading = (attachments: Attachment[] | undefined): boolean => Boolean(attachments && uploadStatus.get(attachments)?.busy);
 const hasContent = (body: string, attachments: Attachment[] | undefined): boolean => Boolean(body.trim() || attachments?.length || uploading(attachments));
 /** True while the composer writes a new note, also once it kept its text in one. */
 export const isNewComposer = (draft: ComposeDraft): boolean => draft.editIndex == null || draft.restore?.created === true;
@@ -140,35 +134,30 @@ export function keepEditorText(): boolean {
   return keepReply() || kept;
 }
 
-// Puts back attachments in their own array, where a running upload still adds its file.
-function restoredAttachments(current: Attachment[] | undefined, previous: Attachment[]): Attachment[] {
-  if (!current) return structuredClone(previous);
-  current.splice(0, current.length, ...structuredClone(previous));
-  return current;
-}
-
 /** Closes the note composer. A note it kept its text in gets back what it held
  * before, or is removed when the composer added it. */
 export function cancelCompose(): void {
+  if (uploading(compose?.attachments)) return;
   const restore = compose?.restore, index = compose?.editIndex;
   const note = index == null ? undefined : noteAt(index);
   compose = null;
   if (!restore || index == null || !note || note.exported || sendingDrafts.has(note)) return;
   if (restore.created) { state.comments.splice(index, 1); return; }
-  note.body = restore.body; note.attachments = restoredAttachments(note.attachments, restore.attachments); note.mode = restore.mode || "personal";
+  note.body = restore.body; note.attachments = structuredClone(restore.attachments); note.mode = restore.mode || "personal";
   if (restore.unfinished) note.unfinished = true; else delete note.unfinished;
 }
 
 /** Closes the reply editor. A reply draft it kept its text in gets back what it
  * held before, or is removed when the editor added it. */
 export function cancelReply(): void {
+  if (uploading(replyAttachments)) return;
   const restore = replyRestore, id = replyEditId;
   closeReply();
   const drafts = Array.isArray(state.replyDrafts) ? state.replyDrafts : [];
   const draft = drafts.find((r) => r.id === id);
   if (!restore || !draft || sendingDrafts.has(draft.id)) return;
   if (restore.created) { state.replyDrafts = drafts.filter((r) => r !== draft); return; }
-  draft.body = restore.body; draft.attachments = restoredAttachments(draft.attachments, restore.attachments);
+  draft.body = restore.body; draft.attachments = structuredClone(restore.attachments);
   if (restore.unfinished) draft.unfinished = true; else delete draft.unfinished;
 }
 
@@ -246,7 +235,7 @@ export function openComment(kind: NoteKind, id: string, stageId?: string): void 
 // Edit a browser-local draft note in place. Exported notes are immutable.
 export function openNoteEdit(index: number): void {
   const c = noteAt(index);
-  if (!c || c.exported) return;
+  if (!c || c.exported || uploading(c.attachments)) return;
   keepEditorText();
   closeReply();
   compose = {
@@ -260,12 +249,6 @@ export function openNoteEdit(index: number): void {
     attachments: structuredClone(c.attachments || []),
     dirty: false,
   };
-  // A running upload adds its file to the note's own array, so the editor shares
-  // it, and Cancel puts back what the note held, as edits reach it at once.
-  if (uploading(c.attachments) && c.attachments) {
-    compose.restore = { body: c.body ?? "", mode: c.mode || "personal", attachments: compose.attachments ?? [], ...(c.unfinished ? { unfinished: true } : {}) };
-    compose.attachments = c.attachments;
-  }
   if (c.kind === "line") state.openLineThreads[c.id] = true;
   else state.openThreads[threadStateKey(c.kind, c.id, c.stageId)] = true;
   if (c.kind === "file" || c.kind === "line") {

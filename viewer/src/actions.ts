@@ -5,7 +5,7 @@ import { editorAttachments } from "./attachments";
 import { app } from "./context";
 import { openCodeInsight, openEvidence } from "./dialogs";
 import { approvalBaseIncluded, approvalComparisons, comparisonKey, ensureFileDiff, loadApprovalComparison, markdownPreviews, markdownUrl, sinceApprovalEnabled } from "./diffs";
-import { cancelCompose, cancelReply, closeReply, compose, editReply, focusComposer, keepEditorText, openComment, openNoteEdit, replyEditId, replyTo, setCompose, setReply } from "./editor";
+import { cancelCompose, cancelReply, closeReply, compose, focusComposer, keepEditorText, openComment, openNoteEdit, replyEditId, replyTo, setCompose, setReply, uploading } from "./editor";
 import { exportFeedback, threadAction, toggleThreadCollapse } from "./feedback-actions";
 import { openFileSearch } from "./file-search-dialog";
 import { fileCodeInsights, insightFingerprint, insightReviewState } from "./insights";
@@ -249,10 +249,10 @@ export function installActions(): void {
       const threadId = btn.dataset.id;
       if (threadId === undefined || btn.dataset.replyId === undefined || sendingDrafts.has(btn.dataset.replyId)) return;
       const draft = pendingReplies().find((r) => r.id === btn.dataset.replyId);
-      if (!draft) return;
+      if (!draft || uploading(draft.attachments)) return;
       const kept = keepEditorText();
       setCompose(null);
-      editReply(threadId, draft);
+      setReply(threadId, draft.body, structuredClone(draft.attachments || []), draft.id);
       if (kept) persist();
       render(); focusComposer();
     } else if (a === "reply-del") {
