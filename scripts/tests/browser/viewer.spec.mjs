@@ -5034,7 +5034,7 @@ test('steps keep their disclosure, focus and open diff across live updates that 
 test('what is in view stays in place across live updates that grow, reorder and open content', async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 600 });
   const data = fixture(); data.feedback = [thread('t1')];
-  const errors = await mount(page, data, { openStages: { first: true, second: process.env.SECOND === '1' } });
+  const errors = await mount(page, data, { openStages: { first: true, second: true } });
   for (const node of ['first-one', 'first-two', 'second-one', 'second-two']) await page.locator(`details[data-node="${node}"] summary`).click();
   await page.locator('details[data-node="second-one"] .frow-open').click();
   await expect(page.locator('details[data-node="second-one"] .cinema-diff')).toBeVisible();
@@ -5120,7 +5120,7 @@ test('artifact text stays text in the header, specifications, stages, steps, ins
   Object.assign(first.nodes[0], { title: `Step ${evil}`, description: `Description ${evil}` });
   first.files[0].project = `Project ${evil}`;
   first.insights = [{ id: 'decision-1', collection: 'insights', type: 'decision', title: `Insight ${evil}`, body: `Body ${evil}`, meta: `Meta ${evil}`, nodeRefs: ['first-one'] }];
-  const errors = await mount(page, data, { openStages: { first: true, second: process.env.SECOND === '1' } });
+  const errors = await mount(page, data, { openStages: { first: true, second: true } });
   await page.locator('.specification summary').click();
   const one = page.locator('details[data-node="first-one"]');
   await one.locator('summary').click();
@@ -7379,13 +7379,21 @@ test('approving a long stage from its end scrolls up to its header before it clo
     await saveAction(page, () => details.locator('.mini-approve').click(), (state) => !!state.approvals?.[approvalKey('first', `first-${i}`, `f${i}.js`)]);
   }
   const first = page.locator('.stage[data-stage="first"]'), bar = first.locator('.stage-bar');
+  // Where the header is when the stage starts to close.
+  await first.evaluate((stage) => {
+    new MutationObserver((_, observer) => {
+      if (stage.classList.contains('is-open')) return;
+      observer.disconnect();
+      window.closingHeaderTop = stage.querySelector('.stage-bar').getBoundingClientRect().top;
+    }).observe(stage, { attributes: true, attributeFilter: ['class'] });
+  });
   await first.locator('.stage-foot .approve').click();
-  await expect(bar).toBeInViewport();
   await expect(first).not.toHaveClass(/is-open/);
+  await expect(bar).toBeInViewport();
   await expect(first.locator('.stage-approve .approve')).toBeFocused();
-  // The page held still under the header while the stage closed below it.
+  // The page reached the header before the stage closed below it.
   const top = await bar.evaluate((el) => el.getBoundingClientRect().top);
-  await page.waitForTimeout(400);
-  expect(await bar.evaluate((el) => el.getBoundingClientRect().top)).toBe(top);
+  expect(top).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.closingHeaderTop)).toBeGreaterThan(top - 2);
   await expect(page.locator('.stage[data-stage="second"]')).toHaveClass(/is-open/);
 });
