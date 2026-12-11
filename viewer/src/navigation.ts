@@ -259,6 +259,19 @@ export function animateStageToggle(id: string): void {
   afterAnim(anim, open ? 300 : 230, () => { body.style.removeProperty("overflow"); });
 }
 
+/** Closes a stage the reviewer approved. Approving it from its end would leave the
+ * page past the closed stage, so its header scrolls into view, and its approval
+ * there takes the focus the disabled button lost while the approval was saved. */
+export function closeApprovedStage(id: string): void {
+  if (!state.openStages[id]) return;
+  animateStageToggle(id);
+  const stageEl = app.querySelector(`.stage[data-stage="${cssEsc(id)}"]`);
+  const focus = document.activeElement;
+  if (!focus || focus === document.body || stageEl?.querySelector(".stage-body")?.contains(focus))
+    htmlElement(stageEl?.querySelector(".stage-approve .approve"))?.focus({ preventScroll: true });
+  stageEl?.querySelector(".stage-bar")?.scrollIntoView({ block: "nearest", behavior: motionReduced() ? "auto" : "smooth" });
+}
+
 // Collapse an element to zero height, then re-render (used for closing
 // element-scoped note threads and the inline diff).
 export function collapseThenRender(el: HTMLElement | null | undefined, dur?: number): void {
