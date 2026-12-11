@@ -45,6 +45,11 @@ not a story reconstructed afterward.
   claims, and private chain-of-thought.
 - After committing, run `stage organize` over the complete stage diff.
 - Every changed file must belong to a descriptive change node.
+- Group nodes by functional change, not by file type, directory, layer, or
+  classification. Keep tests, migrations, generated files, and directly
+  related documentation in the node of the behavior they verify or belong to.
+  Give them their own node only when they have no single functional owner,
+  such as shared test infrastructure.
 - Node descriptions, read in order, must explain the work without requiring
   the raw file list.
 - Use project-domain language for descriptions and avoid unnecessary technical
