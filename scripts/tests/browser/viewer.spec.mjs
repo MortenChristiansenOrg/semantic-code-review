@@ -1165,6 +1165,9 @@ test('shared files have independent node approvals, counts, and revocation', asy
   await two.locator('.mini-approve').click();
   await stageApproval.click();
   await expect(page.locator('.tb-btn[data-action="toggle-coverage"]')).toContainText('5/10');
+  // Approving the stage closed it.
+  await expect(page.locator('.stage[data-stage="first"]')).not.toHaveClass(/is-open/);
+  await page.locator('.stage-title[data-id="first"]').click();
   await saveAction(page, () => one.locator('.mini-approve').click(), (state) => !state.approvals?.[approvalKey('first', 'first-one')] && !state.approvals?.first);
   await expect(two.locator('.frow')).toHaveClass(/is-approved/);
   await expect(stageApproval).toBeDisabled();
@@ -1207,8 +1210,24 @@ test('each stage contains its steps and ends with an approval naming the stage',
   await saveAction(page, () => footApproval.click(), (state) => !!state.approvals?.first);
   await expect(footApproval).toHaveText('✓Approved stage 01');
   await expect(footApproval).toHaveAccessibleName('Approved stage 01: Stage first');
-  await expect(first.locator('.stage-approve .approve')).toHaveAttribute('aria-pressed', 'true');
+  const headApproval = first.locator('.stage-approve .approve');
+  await expect(headApproval).toHaveAttribute('aria-pressed', 'true');
   await expect(first).toHaveClass(/is-approved/);
+  // Approving the stage closes it, brings its header into view and focuses the header's approval.
+  await expect(first).not.toHaveClass(/is-open/);
+  await expect(first.locator('.stage-body')).toHaveAttribute('inert', '');
+  await expect(first.locator('.stage-bar')).toBeInViewport();
+  await expect(headApproval).toBeFocused();
+  // Removing the approval leaves the stage as it is, closed or open; approving it again closes it.
+  await saveAction(page, () => headApproval.click(), (state) => !state.approvals?.first);
+  await expect(first).not.toHaveClass(/is-open/);
+  await page.locator('.stage-title[data-id="first"]').click();
+  await expect(first).toHaveClass(/is-open/);
+  await saveAction(page, () => headApproval.click(), (state) => !!state.approvals?.first && state.openStages?.first === false);
+  await expect(first).not.toHaveClass(/is-open/);
+  await page.locator('.stage-title[data-id="first"]').click();
+  await saveAction(page, () => headApproval.click(), (state) => !state.approvals?.first);
+  await expect(first).toHaveClass(/is-open/);
 });
 
 test('an empty stage is marked as empty, asks for no approval and stays out of coverage', async ({ page }) => {
@@ -5238,7 +5257,9 @@ test('approvals and open states of stages and specifications named __proto__, co
       await details.locator('summary').click();
       await saveAction(page, () => details.locator('.mini-approve').click(), (state) => !!saved(state.approvals, approvalKey(name, node)));
     }
-    await saveAction(page, () => stage.locator('.stage-approve .approve').click(), (state) => !!saved(state.approvals, name));
+    await saveAction(page, () => stage.locator('.stage-approve .approve').click(), (state) => !!saved(state.approvals, name) && saved(state.openStages, name) === false);
+    // Approving the stage closed it; it opens again.
+    await saveAction(page, () => page.locator(`.stage-title[data-id="${name}"]`).click(), (state) => saved(state.openStages, name) === true);
     const spec = page.locator(`details.specification[data-req-id="${name}"]`);
     await saveAction(page, () => spec.locator('summary h2').click(), (state) => saved(state.specificationOpen, name) === true);
   }
@@ -7341,4 +7362,38 @@ test('a visibility report that arrives after an unread reply was removed does no
   await removed.evaluate((element) => window.reportVisible(element));
   await page.evaluate(() => new Promise((resolve) => setTimeout(resolve, 1500)));
   expect(await page.title()).toMatch(/^\(1\)/);
+});
+
+test('approving a long stage from its end scrolls up to its header before it closes', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const data = fixture();
+  for (const stage of data.stages) {
+    stage.nodes = Array.from({ length: 8 }, (_, i) => ({ id: `${stage.id}-${i}`, title: `Step ${i}`, description: 'Node description' }));
+    stage.files = stage.nodes.map((node, i) => ({ path: `f${i}.js`, kind: 'modified', revision: 'rev', additions: 1, deletions: 0,
+      memberships: [{ nodeId: node.id, classification: 'behavior' }], lines: [{ t: 'add', n: 1, s: 'const x = 1;', h: 1 }] }));
+  }
+  await mount(page, data, { openStages: { first: true, second: true } });
+  for (let i = 0; i < 8; i++) {
+    const details = page.locator(`details[data-node="first-${i}"]`);
+    await details.locator('summary').click();
+    await saveAction(page, () => details.locator('.mini-approve').click(), (state) => !!state.approvals?.[approvalKey('first', `first-${i}`, `f${i}.js`)]);
+  }
+  const first = page.locator('.stage[data-stage="first"]'), bar = first.locator('.stage-bar');
+  // Where the header is when the stage starts to close.
+  await first.evaluate((stage) => {
+    new MutationObserver((_, observer) => {
+      if (stage.classList.contains('is-open')) return;
+      observer.disconnect();
+      window.closingHeaderTop = stage.querySelector('.stage-bar').getBoundingClientRect().top;
+    }).observe(stage, { attributes: true, attributeFilter: ['class'] });
+  });
+  await first.locator('.stage-foot .approve').click();
+  await expect(first).not.toHaveClass(/is-open/);
+  await expect(bar).toBeInViewport();
+  await expect(first.locator('.stage-approve .approve')).toBeFocused();
+  // The page reached the header before the stage closed below it.
+  const top = await bar.evaluate((el) => el.getBoundingClientRect().top);
+  expect(top).toBeGreaterThan(0);
+  expect(await page.evaluate(() => window.closingHeaderTop)).toBeGreaterThan(top - 2);
+  await expect(page.locator('.stage[data-stage="second"]')).toHaveClass(/is-open/);
 });

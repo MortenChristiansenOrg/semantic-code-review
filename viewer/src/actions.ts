@@ -1,6 +1,6 @@
 // The actions of the page's controls, dispatched by their data-action.
 import { agent, answerAgent, copyAgentCommand, minimizedAgentQuestions, sendingDrafts, stopAgent } from "./agent";
-import { approveGroup, changeApproval } from "./approval-state";
+import { approvalState, approveGroup, changeApproval } from "./approval-state";
 import { editorAttachments } from "./attachments";
 import { app } from "./context";
 import { openCodeInsight, openEvidence } from "./dialogs";
@@ -10,7 +10,7 @@ import { exportFeedback, threadAction, toggleThreadCollapse } from "./feedback-a
 import { openFileSearch } from "./file-search-dialog";
 import { fileCodeInsights, insightFingerprint, insightReviewState } from "./insights";
 import { activeFileNodeId, approvalEntry, fileById, insightKey, stageOf } from "./lookups";
-import { animateStageToggle, applyNotesFilter, cinemaHolder, collapseThenRender, jumpToElement, toggleCinema } from "./navigation";
+import { animateStageToggle, applyNotesFilter, cinemaHolder, closeApprovedStage, collapseThenRender, jumpToElement, toggleCinema } from "./navigation";
 import { refreshRemote, refreshingRemote, setRefreshNotice } from "./polling";
 import { popOwner, showPop } from "./popover";
 import { render } from "./render";
@@ -103,7 +103,12 @@ export function installActions(): void {
     } else if (a === "open-review" || a === "complete-review") {
       void changeReview(btn.dataset.reviewId, a === "complete-review");
     } else if (a === "approve") {
-      if (btn.dataset.id !== undefined) void changeApproval(btn.dataset.id, btn.dataset.kind);
+      const id = btn.dataset.id;
+      if (id === undefined) return;
+      // Approving a stage closes it once the approval is recorded; removing one leaves it as it is.
+      const approvingStage = btn.dataset.kind === "stage" && approvalState(id) !== "approved";
+      const operation = changeApproval(id, btn.dataset.kind);
+      if (approvingStage) void operation?.then(() => { if (approvalState(id) === "approved") closeApprovedStage(id); });
     } else if (a === "approve-group") {
       void approveGroup(btn.dataset.stage, btn.dataset.nodeId, btn.dataset.group);
     } else if (a === "approval-comparison") {

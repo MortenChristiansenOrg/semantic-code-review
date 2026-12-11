@@ -1,6 +1,7 @@
 // Navigation: opening and scrolling to an element, opening and closing files,
 // and the animations that go with it.
 import type { FeedbackTargetKind, FileMembership } from "../../scripts/src/shared/viewer-protocol";
+import { approvalState } from "./approval-state";
 import { app } from "./context";
 import { setSpecificationOpen } from "./details";
 import { ensureFileDiff } from "./diffs";
@@ -257,6 +258,41 @@ export function animateStageToggle(id: string): void {
   const anim = body.animate([{ height: `${start}px` }, { height: `${end}px` }],
     { duration: open ? 300 : 230, easing: ANIM_EASE });
   afterAnim(anim, open ? 300 : 230, () => { body.style.removeProperty("overflow"); });
+}
+
+/** Closes a stage the reviewer approved. Approving it from its end would leave the
+ * page past the closed stage, so its header scrolls into view, and its approval
+ * there takes the focus the disabled button lost while the approval was saved. */
+export function closeApprovedStage(id: string): void {
+  if (!state.openStages[id]) return;
+  const stageEl = app.querySelector(`.stage[data-stage="${cssEsc(id)}"]`);
+  const focus = document.activeElement;
+  if (!focus || focus === document.body || stageEl?.querySelector(".stage-body")?.contains(focus))
+    htmlElement(stageEl?.querySelector(".stage-approve .approve"))?.focus({ preventScroll: true });
+  const bar = stageEl?.querySelector(".stage-bar");
+  const inset = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
+  const above = bar && bar.getBoundingClientRect().top < inset;
+  if (!above || motionReduced()) {
+    animateStageToggle(id);
+    // The page scrolls smoothly by default, which reduced motion turns off here.
+    if (above) bar.scrollIntoView({ block: "start", behavior: "instant" });
+    return;
+  }
+  // Closing the stage first would shorten the page under the reader and jump it,
+  // so the page scrolls up to the header and the stage closes below it after:
+  // once a scroll ends with the header in place, or after a second at the latest.
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    window.removeEventListener("scrollend", arrived);
+    // The reviewer may have closed the stage or removed its approval meanwhile.
+    if (state.openStages[id] && approvalState(id) === "approved") animateStageToggle(id);
+  };
+  const arrived = () => { if (bar.getBoundingClientRect().top >= inset - 1) close(); };
+  window.addEventListener("scrollend", arrived);
+  setTimeout(close, 1000);
+  bar.scrollIntoView({ block: "start", behavior: "smooth" });
 }
 
 // Collapse an element to zero height, then re-render (used for closing
