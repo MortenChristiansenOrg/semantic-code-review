@@ -264,12 +264,30 @@ export function animateStageToggle(id: string): void {
  * there takes the focus the disabled button lost while the approval was saved. */
 export function closeApprovedStage(id: string): void {
   if (!state.openStages[id]) return;
-  animateStageToggle(id);
   const stageEl = app.querySelector(`.stage[data-stage="${cssEsc(id)}"]`);
   const focus = document.activeElement;
   if (!focus || focus === document.body || stageEl?.querySelector(".stage-body")?.contains(focus))
     htmlElement(stageEl?.querySelector(".stage-approve .approve"))?.focus({ preventScroll: true });
-  stageEl?.querySelector(".stage-bar")?.scrollIntoView({ block: "nearest", behavior: motionReduced() ? "auto" : "smooth" });
+  const bar = stageEl?.querySelector(".stage-bar");
+  const above = bar && bar.getBoundingClientRect().top < (parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0);
+  if (!above || motionReduced()) {
+    animateStageToggle(id);
+    // The page scrolls smoothly by default, which reduced motion turns off here.
+    if (above) bar.scrollIntoView({ block: "start", behavior: "instant" });
+    return;
+  }
+  // Closing the stage first would shorten the page under the reader and jump it,
+  // so the page scrolls up to the header and the stage closes below it after.
+  let closed = false;
+  const close = () => {
+    if (closed) return;
+    closed = true;
+    window.removeEventListener("scrollend", close);
+    if (state.openStages[id]) animateStageToggle(id);
+  };
+  window.addEventListener("scrollend", close);
+  setTimeout(close, 1000);
+  bar.scrollIntoView({ block: "start", behavior: "smooth" });
 }
 
 // Collapse an element to zero height, then re-render (used for closing
